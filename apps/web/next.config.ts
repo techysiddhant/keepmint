@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { withSerwist } from '@serwist/turbopack'
 import { config } from 'dotenv'
 import type { NextConfig } from 'next'
 
@@ -30,4 +31,5 @@ const nextConfig: NextConfig = {
   },
 }
 
-export default nextConfig
+// Lets the service-worker route (app/serwist) bundle src/sw.ts with esbuild.
+export default withSerwist(nextConfig)

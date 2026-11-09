@@ -27,7 +27,7 @@ import { submitThenChange } from '@/lib/form'
 import { cn } from '@/lib/utils'
 import { addLinkSchema } from '@/lib/validation/link'
 import { LINK_TYPE_DISPLAY } from './link-display'
-import { useLibrary } from './use-library'
+import { useLibrary, useSyncStatus } from './use-library'
 
 type AddLinkApi = { open: (url?: string) => void }
 const AddLinkContext = createContext<AddLinkApi | null>(null)
@@ -99,6 +99,7 @@ export function AddLinkProvider({ children }: { children: ReactNode }) {
 
 function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () => void }) {
   const { addLink, usage } = useLibrary()
+  const { online } = useSyncStatus()
   const form = useForm({
     defaultValues: { url: initialUrl, readLater: false },
     validationLogic: submitThenChange,
@@ -114,11 +115,13 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
 
   const left = usage ? Math.max(0, usage.limit - usage.used) : null
   const limitHit = Boolean(usage?.enabled) && left === 0
-  const hint = !usage?.enabled
-    ? 'Keepmint will save it. AI sorting is turned off for your account.'
-    : limitHit
-      ? 'It’ll be saved — AI sorting is paused until midnight.'
-      : `Keepmint will read it, summarise it and file it for you.${left !== null ? ` ${left} AI sorts left today.` : ''}`
+  const hint = !online
+    ? 'You’re offline — it’ll be saved on this device and synced later.'
+    : !usage?.enabled
+      ? 'Keepmint will save it. AI sorting is turned off for your account.'
+      : limitHit
+        ? 'It’ll be saved — AI sorting is paused until midnight.'
+        : `Keepmint will read it, summarise it and file it for you.${left !== null ? ` ${left} AI sorts left today.` : ''}`
 
   return (
     <form
@@ -249,7 +252,7 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(busy) => (
             <Button type="submit" size="lg" disabled={busy}>
-              {busy ? 'Saving…' : 'Save link'}
+              {busy ? 'Saving…' : online ? 'Save link' : 'Save offline'}
             </Button>
           )}
         </form.Subscribe>

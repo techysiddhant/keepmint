@@ -18,6 +18,8 @@ export const metadata: Metadata = {
   title: { default: 'Keepmint — your links, sorted by AI', template: '%s · Keepmint' },
   description:
     'Save any link. Keepmint reads it, sums it up and files it into the right collection — online or off.',
+  // Added to an iPhone's Home Screen, it opens full screen like an app.
+  appleWebApp: { capable: true, title: 'Keepmint', statusBarStyle: 'default' },
 }
 
 export const viewport: Viewport = {

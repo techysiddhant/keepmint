@@ -1,13 +1,12 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
 import { SearchIcon, XIcon } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useId, useRef, useState } from 'react'
-import { searchLinks } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { LINK_TYPE_DISPLAY, linkTitle } from './link-display'
-import { useLibrary, useLibraryKey } from './use-library'
+import { useLibrary } from './use-library'
+import { useLinkSearch } from './use-link-search'
 
 const isEditable = (el: EventTarget | null) =>
   Boolean(
@@ -33,20 +32,14 @@ function useDebounced<T>(value: T, ms: number) {
 export function SearchBox({ className }: { className?: string }) {
   const router = useRouter()
   const { links, collections } = useLibrary()
-  const key = useLibraryKey()
   const inputRef = useRef<HTMLInputElement>(null)
   const listId = useId()
   const [value, setValue] = useState('')
   const [open, setOpen] = useState(false)
   const q = useDebounced(value.trim(), 250)
 
-  const results = useQuery({
-    queryKey: ['search', key[1], q],
-    queryFn: () => searchLinks(q),
-    enabled: q.length > 0,
-    staleTime: 10_000,
-  })
-  const top = (results.data ?? []).flatMap((id) => links[id] ?? []).slice(0, 6)
+  const results = useLinkSearch(q)
+  const top = results.ids.flatMap((id) => links[id] ?? []).slice(0, 6)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -134,11 +127,11 @@ export function SearchBox({ className }: { className?: string }) {
           <span className="px-2 pt-1 pb-1.5 text-xs font-bold tracking-wider text-muted-foreground">
             {results.isPending
               ? 'SEARCHING…'
-              : results.isError
-                ? 'SEARCH FAILED'
-                : top.length
-                  ? 'BEST MATCHES'
-                  : 'NO MATCHES'}
+              : top.length
+                ? results.onDevice
+                  ? 'BEST MATCHES · ON THIS DEVICE'
+                  : 'BEST MATCHES'
+                : 'NO MATCHES'}
           </span>
           {top.map((l) => (
             <button
@@ -169,17 +162,10 @@ export function SearchBox({ className }: { className?: string }) {
               </span>
             </button>
           ))}
-          {results.isError ? (
+          {!results.isPending && !top.length && (
             <p className="px-2 py-2.5 text-muted-foreground">
-              We couldn’t search just now. Try again in a moment.
+              No matches for “{q}”. Try describing it differently.
             </p>
-          ) : (
-            !results.isPending &&
-            !top.length && (
-              <p className="px-2 py-2.5 text-muted-foreground">
-                No matches for “{q}”. Try describing it differently.
-              </p>
-            )
           )}
           {top.length > 0 && (
             <button

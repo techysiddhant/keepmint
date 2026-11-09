@@ -1,12 +1,7 @@
-import { isUuid } from '@keepmint/core'
-import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
-import { CollectionView } from '@/components/collections/collection-view'
+import { redirect } from 'next/navigation'
 
-export const metadata: Metadata = { title: 'Collection' }
-
-export default async function CollectionPage({ params }: { params: Promise<{ id: string }> }) {
+/** Old collection address: it now takes the id as ?id= (so it works offline). */
+export default async function OldCollectionPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  if (!isUuid(id)) notFound()
-  return <CollectionView id={id} />
+  redirect(`/app/collections/view?id=${encodeURIComponent(id)}`)
 }

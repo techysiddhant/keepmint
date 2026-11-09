@@ -4,7 +4,15 @@ import type { SyncLink } from '@keepmint/core'
 import { CheckIcon, FileCheckIcon, TriangleAlertIcon } from 'lucide-react'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
-import { isReading, LINK_TYPE_DISPLAY, linkTitle, needsRetry, timeAgo } from './link-display'
+import {
+  busyLabel,
+  isReading,
+  LINK_TYPE_DISPLAY,
+  linkTitle,
+  needsRetry,
+  timeAgo,
+} from './link-display'
+import { useOfflineCopies } from './use-library'
 
 type ItemProps = {
   link: SyncLink
@@ -38,6 +46,7 @@ function itemLabel(link: SyncLink, selectMode: boolean, selected: boolean) {
 /** Grid card: coloured thumb with type icon, collection pill, title, two-line summary. */
 export function LinkCard({ link, collectionName, selectMode, selected, onOpen }: ItemProps) {
   const now = useNow()
+  const offline = useOfflineCopies().has(link.id)
   const display = LINK_TYPE_DISPLAY[link.type]
   const reading = isReading(link, now)
   const failed = needsRetry(link, now)
@@ -59,7 +68,7 @@ export function LinkCard({ link, collectionName, selectMode, selected, onOpen }:
         )}
       >
         {reading ? (
-          <span className="animate-pulse text-sm font-bold">Reading the page…</span>
+          <span className="animate-pulse text-sm font-bold">{busyLabel(link)}</span>
         ) : failed ? (
           <span className="flex items-center gap-1.5 text-sm font-bold">
             <TriangleAlertIcon aria-hidden className="size-4" strokeWidth={2.4} />
@@ -74,13 +83,13 @@ export function LinkCard({ link, collectionName, selectMode, selected, onOpen }:
         {selectMode ? (
           <SelectBox selected={selected} className="absolute top-2.5 right-2.5" />
         ) : (
-          link.hasPageCopy && (
+          offline && (
             <span
-              title="Page copy saved"
+              title="Available offline"
               className="absolute top-2.5 right-2.5 flex size-7 items-center justify-center rounded-full border-2 border-sticker-ink bg-white text-sticker-ink"
             >
               <FileCheckIcon aria-hidden className="size-3.5" strokeWidth={2.4} />
-              <span className="sr-only">Page copy saved</span>
+              <span className="sr-only">Available offline</span>
             </span>
           )
         )}
@@ -118,6 +127,7 @@ export function LinkRow({
   showCollection = true,
 }: ItemProps & { showCollection?: boolean }) {
   const now = useNow()
+  const offline = useOfflineCopies().has(link.id)
   const display = LINK_TYPE_DISPLAY[link.type]
   const reading = isReading(link, now)
   return (
@@ -146,7 +156,7 @@ export function LinkRow({
           {link.readState === 'unread' && (
             <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />
           )}
-          <strong className="truncate">{reading ? 'Reading the page…' : linkTitle(link)}</strong>
+          <strong className="truncate">{reading ? busyLabel(link) : linkTitle(link)}</strong>
         </span>
         <span className="truncate text-[13px] text-muted-foreground">
           {link.site} · {display.label} · {timeAgo(link.savedAt, now)}
@@ -157,10 +167,10 @@ export function LinkRow({
           {collectionName}
         </span>
       )}
-      {link.hasPageCopy && (
-        <span title="Page copy saved" className="shrink-0 text-muted-foreground">
+      {offline && (
+        <span title="Available offline" className="shrink-0 text-muted-foreground">
           <FileCheckIcon aria-hidden className="size-4.5" strokeWidth={2.2} />
-          <span className="sr-only">Page copy saved</span>
+          <span className="sr-only">Available offline</span>
         </span>
       )}
     </button>

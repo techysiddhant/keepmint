@@ -123,7 +123,7 @@ export function CollectionsView() {
           {cards.map(({ c, inside, updated }) => (
             <Link
               key={c.id}
-              href={`/app/collections/${c.id}`}
+              href={`/app/collections/view?id=${c.id}`}
               aria-label={`${c.name}, ${inside.length} ${inside.length === 1 ? 'link' : 'links'}`}
               className="lift flex flex-col overflow-hidden rounded-[20px] border-2 border-border bg-card"
             >
@@ -205,7 +205,7 @@ export function CollectionsView() {
       <CollectionDialog
         open={creating}
         onOpenChange={setCreating}
-        onSaved={(id) => router.push(`/app/collections/${id}`)}
+        onSaved={(id) => router.push(`/app/collections/view?id=${id}`)}
       />
     </div>
   )

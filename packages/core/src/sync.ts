@@ -21,7 +21,12 @@ export function isLinkBusy(l: { status: LinkStatus }) {
   return l.status === 'queued' || l.status === 'processing'
 }
 
-export function isLinkStuck(l: { status: LinkStatus; updatedAt: string }, now = Date.now()) {
+export function isLinkStuck(
+  l: { status: LinkStatus; updatedAt: string; pendingSync?: boolean },
+  now = Date.now(),
+) {
+  // A save still waiting on this device hasn't reached the server: it can't be stuck there.
+  if (l.pendingSync) return false
   return isLinkBusy(l) && now - new Date(l.updatedAt).getTime() > STUCK_AFTER_MS
 }
 
@@ -165,6 +170,8 @@ export type SyncLink = {
   updatedAt: string
   serverVersion: number
   deletedAt: string | null
+  /** Device only: saved here but not yet sent to the server (never set by the server). */
+  pendingSync?: boolean
 }
 
 export type SyncCollection = {

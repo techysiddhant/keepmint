@@ -1,11 +1,9 @@
 'use client'
 
 import { LINK_TYPES, type LinkType, type SyncLink } from '@keepmint/core'
-import { useQuery } from '@tanstack/react-query'
 import { CheckSquareIcon, FileCheckIcon, LayoutGridIcon, ListIcon, SearchIcon } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { searchLinks } from '@/lib/api'
 import { useIsPhone } from '@/lib/use-media'
 import { useStoredValue } from '@/lib/use-stored-value'
 import { cn } from '@/lib/utils'
@@ -13,7 +11,8 @@ import { useLibraryActions } from './library-actions'
 import { LinkCard, LinkRow } from './link-card'
 import { LINK_TYPE_DISPLAY, linkTitle } from './link-display'
 import { LinkDrawer } from './link-drawer'
-import { useLibrary, useLibraryKey } from './use-library'
+import { useLibrary, useOfflineCopies } from './use-library'
+import { useLinkSearch } from './use-link-search'
 
 type Sort = 'newest' | 'oldest' | 'az'
 type View = 'grid' | 'list'
@@ -79,7 +78,7 @@ export function LinkBrowser({
 }) {
   const { collections } = useLibrary()
   const actions = useLibraryActions()
-  const key = useLibraryKey()
+  const offlineCopies = useOfflineCopies()
   const [view, setView] = useView()
   const [type, setType] = useState<LinkType | 'all'>('all')
   const [collectionFilter, setCollectionFilter] = useState<string>('all')
@@ -97,12 +96,7 @@ export function LinkBrowser({
   }
 
   const q = query.trim()
-  const search = useQuery({
-    queryKey: ['search', key[1], q],
-    queryFn: () => searchLinks(q),
-    enabled: q.length > 0,
-    staleTime: 10_000,
-  })
+  const search = useLinkSearch(q)
 
   const collectionName = (l: SyncLink) =>
     l.collectionId ? (collections[l.collectionId]?.name ?? 'Unsorted') : 'Unsorted'
@@ -110,7 +104,7 @@ export function LinkBrowser({
   // Everything except the type chip, so each chip can show its own count.
   let filtered = scope
   if (q) {
-    const rank = new Map((search.data ?? []).map((id, i) => [id, i]))
+    const rank = new Map(search.ids.map((id, i) => [id, i]))
     filtered = filtered.filter((l) => rank.has(l.id))
     if (sort === 'newest')
       filtered = [...filtered].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
@@ -120,7 +114,8 @@ export function LinkBrowser({
       collectionFilter === 'unsorted' ? !l.collectionId : l.collectionId === collectionFilter,
     )
   }
-  if (copyOnly) filtered = filtered.filter((l) => l.hasPageCopy)
+  // "Offline": the page is saved on this device, so it opens without a connection.
+  if (copyOnly) filtered = filtered.filter((l) => offlineCopies.has(l.id))
   if (unreadOnly) filtered = filtered.filter((l) => l.readState !== 'done')
   if (!q || sort !== 'newest') {
     filtered = [...filtered].sort((a, b) =>
@@ -276,7 +271,7 @@ export function LinkBrowser({
           </select>
           <Toggle pressed={copyOnly} onClick={() => setCopyOnly((v) => !v)}>
             <FileCheckIcon aria-hidden className="size-4" strokeWidth={2.4} />
-            Page saved
+            Offline
           </Toggle>
           <Toggle pressed={unreadOnly} onClick={() => setUnreadOnly((v) => !v)}>
             <span
@@ -289,9 +284,9 @@ export function LinkBrowser({
           <span aria-live="polite" className="text-sm font-semibold text-muted-foreground">
             {q && search.isPending
               ? 'Searching…'
-              : q && search.isError
-                ? 'Search failed'
-                : `${visible.length} ${visible.length === 1 ? 'link' : 'links'}`}
+              : `${visible.length} ${visible.length === 1 ? 'link' : 'links'}${
+                  q && search.onDevice ? ' · searched on this device' : ''
+                }`}
           </span>
           {anyFilter && (
             <Button variant="link" onClick={clearFilters}>
@@ -372,14 +367,6 @@ export function LinkBrowser({
           {[0, 1, 2].map((i) => (
             <div key={i} className="h-17 animate-pulse rounded-[18px] bg-muted" />
           ))}
-        </div>
-      ) : q && search.isError ? (
-        <div className="flex flex-col items-center gap-3 rounded-[18px] border-2 border-dashed border-line px-5 py-10 text-center">
-          <strong className="font-display text-lg">Search didn’t work</strong>
-          <span className="max-w-95 text-muted-foreground">
-            We couldn’t search your links just now. Your links are safe.
-          </span>
-          <Button onClick={() => void search.refetch()}>Try again</Button>
         </div>
       ) : visible.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-[18px] border-2 border-dashed border-line px-5 py-10 text-center">

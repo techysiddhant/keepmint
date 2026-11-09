@@ -12,14 +12,20 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { useAddLink } from '@/components/library/add-link'
 import { SearchBox } from '@/components/library/search-box'
+import { useLibrary, useLibraryUser } from '@/components/library/use-library'
 import { LogoMark } from '@/components/logo'
+import { InstallDialog } from '@/components/offline/install-dialog'
+import { OfflineBanner, SyncPanel, SyncPill } from '@/components/offline/sync-panel'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
+import { clearDevice, warmAppPages } from '@/lib/offline'
 import { cn } from '@/lib/utils'
 
 export type ShellUser = { name: string; email: string; role: string; timezone: string }
@@ -42,6 +48,11 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
   const router = useRouter()
   const { open: openAddLink } = useAddLink()
   const queryClient = useQueryClient()
+  const userId = useLibraryUser()
+  const { outbox } = useLibrary()
+  const [confirmLogOut, setConfirmLogOut] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const logOutStarted = useRef(false)
 
   // Keep "today" (the daily AI limit) in the time zone the user is actually in.
   useEffect(() => {
@@ -49,9 +60,35 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
     if (tz && tz !== user.timezone) void authClient.updateUser({ timezone: tz })
   }, [user.timezone])
 
+  // Keep a copy of every app screen, so each opens offline even if never visited.
+  useEffect(() => {
+    void warmAppPages()
+  }, [])
+
+  /** Changes not yet on the server would be lost: say so before logging out. */
+  const askLogOut = () => (outbox.length ? setConfirmLogOut(true) : void logOut())
+
   async function logOut() {
-    await authClient.signOut()
-    // Drop every cached query (the library included) so nothing outlives the session.
+    // State updates too late to stop a quick second click; a ref doesn't.
+    if (logOutStarted.current) return
+    logOutStarted.current = true
+    setLoggingOut(true)
+    // The server must end the session first: wiping this device while the session cookie
+    // still works would leave the account signed in for whoever uses the browser next.
+    const signedOut = await authClient
+      .signOut()
+      .then((r) => !r.error)
+      .catch(() => false)
+    if (!signedOut) {
+      logOutStarted.current = false
+      setLoggingOut(false)
+      setConfirmLogOut(false)
+      toast.error('Logging out needs a connection. Try again when you’re online.')
+      return
+    }
+    // Nothing of this account stays on the device: library, page copies, cached pages
+    // and every cached query.
+    await clearDevice(userId)
     queryClient.clear()
     router.replace('/login')
     router.refresh()
@@ -115,7 +152,7 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <Button variant="ghost" size="icon" aria-label="Log out" onClick={logOut} />
+                  <Button variant="ghost" size="icon" aria-label="Log out" onClick={askLogOut} />
                 }
               >
                 <LogOutIcon aria-hidden />
@@ -180,11 +217,13 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
           </Link>
           <SearchBox className="order-last w-full tablet:order-none tablet:w-auto tablet:max-w-160 tablet:flex-1" />
           <div className="hidden flex-1 tablet:block" />
+          <SyncPill />
           <ThemeToggle />
           <Link href="/app/settings" aria-label="Settings and profile" className="tablet:hidden">
             <Avatar name={user.name} />
           </Link>
         </header>
+        <OfflineBanner />
 
         <main className="flex-1 px-4 py-6 pb-28 tablet:px-8 tablet:py-8 tablet:pb-8">
           {children}
@@ -211,6 +250,34 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
           ))}
         </nav>
       </div>
+
+      <SyncPanel />
+      <InstallDialog />
+      <Dialog open={confirmLogOut} onOpenChange={setConfirmLogOut}>
+        <DialogContent className="gap-3.5 sm:max-w-105">
+          <DialogTitle className="font-display text-lg font-bold tracking-tight">
+            Log out with changes waiting?
+          </DialogTitle>
+          <DialogDescription>
+            {outbox.length} {outbox.length === 1 ? 'change hasn’t' : 'changes haven’t'} synced yet.
+            Logging out removes your library from this device, so{' '}
+            {outbox.length === 1 ? 'it' : 'they'} would be lost. Connect to the internet first to
+            keep {outbox.length === 1 ? 'it' : 'them'}.
+          </DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmLogOut(false)}>
+              Stay logged in
+            </Button>
+            <Button
+              className="bg-pink text-sticker-ink"
+              disabled={loggingOut}
+              onClick={() => void logOut()}
+            >
+              Log out anyway
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

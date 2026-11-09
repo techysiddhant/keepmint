@@ -200,7 +200,7 @@ export function ReadLaterView() {
               </div>
             )}
             <div className="mt-1 flex flex-wrap gap-2.5">
-              <Link href={`/app/read/${upNext.id}`} className={buttonVariants({ size: 'lg' })}>
+              <Link href={`/app/read?id=${upNext.id}`} className={buttonVariants({ size: 'lg' })}>
                 <BookOpenIcon aria-hidden />
                 {upNext.readProgress > 0 ? 'Continue' : 'Read now'}
               </Link>
@@ -241,7 +241,7 @@ export function ReadLaterView() {
                   </span>
                 )}
                 <Link
-                  href={`/app/read/${l.id}`}
+                  href={`/app/read?id=${l.id}`}
                   className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] p-1 hover:bg-muted"
                 >
                   <span
