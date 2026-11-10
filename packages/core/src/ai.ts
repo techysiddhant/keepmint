@@ -1,12 +1,13 @@
 import { z } from 'zod'
 import { LINK_TYPES, type LinkType } from './constants'
+import type { SummaryLength } from './preferences'
 
 /**
  * What one Claude call returns for a link. Sent to the API as a structured-output schema,
  * which can't carry length or range limits, so `cleanLinkAiOutput` enforces those after.
  */
 export const linkAiOutputSchema = z.object({
-  summary: z.string().describe('At most two short sentences, plain text'),
+  summary: z.string().describe('Plain text, as long as the instructions ask'),
   tags: z.array(z.string()).describe('Up to 5 short lower-case topic tags'),
   type: z.enum(LINK_TYPES),
   collection: z
@@ -44,8 +45,14 @@ export function cleanCollectionName(name: string | null | undefined): string | n
   return value && value.toLowerCase() !== 'unsorted' ? value : null
 }
 
+/** Longest summary kept for each Settings → Summary length. */
+export const SUMMARY_MAX_CHARS: Record<SummaryLength, number> = { short: 320, detailed: 900 }
+
 /** Applies the limits the API schema can't express (lengths, counts, ranges). */
-export function cleanLinkAiOutput(out: LinkAiOutput): CleanLinkAiOutput {
+export function cleanLinkAiOutput(
+  out: LinkAiOutput,
+  summaryLength: SummaryLength = 'short',
+): CleanLinkAiOutput {
   const tags = [
     ...new Set(
       out.tags
@@ -55,7 +62,7 @@ export function cleanLinkAiOutput(out: LinkAiOutput): CleanLinkAiOutput {
   ].slice(0, 5)
   const collection = cleanCollectionName(out.collection)
   return {
-    summary: out.summary.replace(/\s+/g, ' ').trim().slice(0, 320),
+    summary: out.summary.replace(/\s+/g, ' ').trim().slice(0, SUMMARY_MAX_CHARS[summaryLength]),
     tags,
     type: out.type,
     collection,

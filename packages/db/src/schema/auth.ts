@@ -1,3 +1,4 @@
+import type { UserPreferences } from '@keepmint/core'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -38,7 +39,8 @@ export const user = pgTable('user', {
   importAiAllowance: integer().notNull().default(0),
   importAiUsed: integer().notNull().default(0),
   preferences: jsonb()
-    .$type<{ summaryLength?: 'short' | 'medium' }>()
+    // Settings → AI & sorting; read with resolvePreferences() so missing keys get defaults.
+    .$type<Partial<UserPreferences>>()
     .notNull()
     .default(sql`'{}'::jsonb`),
   lastActiveAt: timestamp({ withTimezone: true }),

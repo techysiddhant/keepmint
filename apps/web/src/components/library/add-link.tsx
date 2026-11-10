@@ -108,8 +108,11 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
       const saved = await addLink(value.url.trim(), { readLater: value.readLater })
       if (!saved) return
       onDone()
-      // A duplicate already got "Already in your library" from addLink.
-      if (!saved.duplicate) toast.success('Saved — Keepmint is reading it')
+      // A duplicate already got "Already in your library" from addLink; offline, addLink said
+      // "Saved offline".
+      if (saved.duplicate || !online) return
+      if (limitHit) toast('Saved — without AI today (limit reached)')
+      else toast.success('Saved — Keepmint is reading it')
     },
   })
 
@@ -220,8 +223,8 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
       {limitHit && (
         <p className="flex items-start gap-2 rounded-xl border-2 border-border bg-pink px-3 py-2.5 text-sm font-semibold text-sticker-ink">
           <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0" strokeWidth={2.6} />
-          Today’s {usage?.limit} AI sorts are used. This link will still be saved, but won’t be
-          summarised or sorted. It goes to Unsorted.
+          Today’s {usage?.limit} AI sorts are used. This link will still be saved and work offline,
+          but won’t be summarised or sorted. It goes to Unsorted.
         </p>
       )}
 
@@ -252,7 +255,13 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(busy) => (
             <Button type="submit" size="lg" disabled={busy}>
-              {busy ? 'Saving…' : online ? 'Save link' : 'Save offline'}
+              {busy
+                ? 'Saving…'
+                : !online
+                  ? 'Save offline'
+                  : limitHit
+                    ? 'Save without AI'
+                    : 'Save link'}
             </Button>
           )}
         </form.Subscribe>

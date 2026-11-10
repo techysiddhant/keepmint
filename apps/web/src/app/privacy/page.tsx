@@ -78,13 +78,13 @@ export default function PrivacyPage() {
         <h2>Your choices</h2>
         <ul>
           <li>
-            Export your links, notes, tags and collections at any time. One-click export is coming
-            to Settings; until then, email us and we’ll send it.
+            Export your links, notes, tags and collections at any time from Settings → Import &amp;
+            export.
           </li>
           <li>
             Close your account. It’s deactivated straight away and you’re signed out everywhere. We
-            keep your data so the account can be restored if you ask. Email us to close it; a button
-            is coming to Settings.
+            keep your data so the account can be restored if you ask. Close it from Settings →
+            Account, or email us.
           </li>
           <li>
             Ask us to erase your data. We’ll remove it, except the record of your consent, which we

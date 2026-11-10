@@ -1,6 +1,5 @@
 'use client'
 
-import { useQueryClient } from '@tanstack/react-query'
 import {
   BookmarkIcon,
   FolderIcon,
@@ -11,21 +10,19 @@ import {
   SettingsIcon,
 } from 'lucide-react'
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { usePathname } from 'next/navigation'
+import { type ReactNode, useEffect } from 'react'
 import { useAddLink } from '@/components/library/add-link'
 import { SearchBox } from '@/components/library/search-box'
-import { useLibrary, useLibraryUser } from '@/components/library/use-library'
+import { LogOutDialog, useLogOut } from '@/components/log-out'
 import { LogoMark } from '@/components/logo'
 import { InstallDialog } from '@/components/offline/install-dialog'
 import { OfflineBanner, SyncPanel, SyncPill } from '@/components/offline/sync-panel'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
-import { clearDevice, warmAppPages } from '@/lib/offline'
+import { warmAppPages } from '@/lib/offline'
 import { cn } from '@/lib/utils'
 
 export type ShellUser = { name: string; email: string; role: string; timezone: string }
@@ -45,14 +42,8 @@ function useIsActive() {
 /** Desktop sidebar (≥1101px), tablet icon rail (601–1100px), phone top bar + bottom tabs. */
 export function AppShell({ user, children }: { user: ShellUser; children: ReactNode }) {
   const isActive = useIsActive()
-  const router = useRouter()
   const { open: openAddLink } = useAddLink()
-  const queryClient = useQueryClient()
-  const userId = useLibraryUser()
-  const { outbox } = useLibrary()
-  const [confirmLogOut, setConfirmLogOut] = useState(false)
-  const [loggingOut, setLoggingOut] = useState(false)
-  const logOutStarted = useRef(false)
+  const { askLogOut } = useLogOut()
 
   // Keep "today" (the daily AI limit) in the time zone the user is actually in.
   useEffect(() => {
@@ -64,35 +55,6 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
   useEffect(() => {
     void warmAppPages()
   }, [])
-
-  /** Changes not yet on the server would be lost: say so before logging out. */
-  const askLogOut = () => (outbox.length ? setConfirmLogOut(true) : void logOut())
-
-  async function logOut() {
-    // State updates too late to stop a quick second click; a ref doesn't.
-    if (logOutStarted.current) return
-    logOutStarted.current = true
-    setLoggingOut(true)
-    // The server must end the session first: wiping this device while the session cookie
-    // still works would leave the account signed in for whoever uses the browser next.
-    const signedOut = await authClient
-      .signOut()
-      .then((r) => !r.error)
-      .catch(() => false)
-    if (!signedOut) {
-      logOutStarted.current = false
-      setLoggingOut(false)
-      setConfirmLogOut(false)
-      toast.error('Logging out needs a connection. Try again when you’re online.')
-      return
-    }
-    // Nothing of this account stays on the device: library, page copies, cached pages
-    // and every cached query.
-    await clearDevice(userId)
-    queryClient.clear()
-    router.replace('/login')
-    router.refresh()
-  }
 
   return (
     <div className="flex min-h-dvh flex-col tablet:flex-row">
@@ -253,31 +215,7 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
 
       <SyncPanel />
       <InstallDialog />
-      <Dialog open={confirmLogOut} onOpenChange={setConfirmLogOut}>
-        <DialogContent className="gap-3.5 sm:max-w-105">
-          <DialogTitle className="font-display text-lg font-bold tracking-tight">
-            Log out with changes waiting?
-          </DialogTitle>
-          <DialogDescription>
-            {outbox.length} {outbox.length === 1 ? 'change hasn’t' : 'changes haven’t'} synced yet.
-            Logging out removes your library from this device, so{' '}
-            {outbox.length === 1 ? 'it' : 'they'} would be lost. Connect to the internet first to
-            keep {outbox.length === 1 ? 'it' : 'them'}.
-          </DialogDescription>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmLogOut(false)}>
-              Stay logged in
-            </Button>
-            <Button
-              className="bg-pink text-sticker-ink"
-              disabled={loggingOut}
-              onClick={() => void logOut()}
-            >
-              Log out anyway
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <LogOutDialog />
     </div>
   )
 }

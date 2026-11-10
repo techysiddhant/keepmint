@@ -2,7 +2,12 @@ import 'server-only'
 import { LEGAL_VERSION } from '@keepmint/core'
 import { consentEvents } from '@keepmint/db'
 import * as schema from '@keepmint/db/schema'
-import { resetPasswordEmail, verifyEmail } from '@keepmint/email'
+import {
+  approveEmailChangeEmail,
+  confirmNewEmailEmail,
+  resetPasswordEmail,
+  verifyEmail,
+} from '@keepmint/email'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
@@ -152,6 +157,23 @@ function createAuth() {
       expiresIn: 24 * 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
         if (isClosed(user)) return
+        // Changing the login email sends this to the *new* address (the stored one differs).
+        const [stored] = await getDb()
+          .select({ email: schema.user.email })
+          .from(schema.user)
+          .where(eq(schema.user.id, user.id))
+        if (stored && stored.email !== user.email) {
+          await sendEmail(
+            user.email,
+            await confirmNewEmailEmail({
+              appUrl: env.BETTER_AUTH_URL,
+              name: user.name,
+              newEmail: user.email,
+              url,
+            }),
+          )
+          return
+        }
         await sendEmail(
           user.email,
           await verifyEmail({
@@ -165,6 +187,24 @@ function createAuth() {
     },
 
     user: {
+      // Settings → Profile. The current address approves first, then the new one confirms,
+      // so a stolen session alone can't move the account to someone else's inbox.
+      changeEmail: {
+        enabled: true,
+        sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+          if (isClosed(user)) return
+          await sendEmail(
+            user.email,
+            await approveEmailChangeEmail({
+              appUrl: env.BETTER_AUTH_URL,
+              name: user.name,
+              email: user.email,
+              newEmail,
+              url,
+            }),
+          )
+        },
+      },
       additionalFields: {
         // Set by the browser at sign-up and refreshed on login; decides when "today" ends.
         timezone: { type: 'string', required: false, defaultValue: 'UTC', input: true },

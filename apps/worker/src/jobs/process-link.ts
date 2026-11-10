@@ -7,6 +7,8 @@ import {
   type LinkType,
   localDay,
   normalizeLinkUrl,
+  resolvePreferences,
+  type UserPreferences,
 } from '@keepmint/core'
 import {
   type AppSettings,
@@ -117,6 +119,7 @@ export async function processLink(linkId: string, signal?: AbortSignal) {
       aiEnabled: user.aiEnabled,
       dailyAiLimit: user.dailyAiLimit,
       dailyAiLimitUntil: user.dailyAiLimitUntil,
+      preferences: user.preferences,
       userDeletedAt: user.deletedAt,
     })
     .from(links)
@@ -149,6 +152,7 @@ export async function processLink(linkId: string, signal?: AbortSignal) {
     return log.debug({ linkId, status: row.link.status }, 'skipped: done or already running')
   }
   const link = row.link
+  const prefs = resolvePreferences(row.preferences)
   const ctx: Ctx = {
     log: log.child({ linkId, site: link.site }),
     linkId,
@@ -163,7 +167,7 @@ export async function processLink(linkId: string, signal?: AbortSignal) {
     if (claim.attempts > MAX_ATTEMPTS) {
       await finish(ctx, 'failed', { failReason: GENERIC_FAILURE })
     } else {
-      await runPipeline(ctx, link, row)
+      await runPipeline(ctx, link, row, prefs)
     }
   } catch (err) {
     if (ctx.reservedDay) await refund(link.userId, ctx.reservedDay).catch(() => {})
@@ -186,7 +190,11 @@ export async function processLink(linkId: string, signal?: AbortSignal) {
     await finish(ctx, 'failed', { failReason: GENERIC_FAILURE }).catch(() => {})
   }
 
-  if (ctx.outcome?.status === 'needs_review' && ctx.outcome.collection) {
+  if (
+    prefs.suggestCollections &&
+    ctx.outcome?.status === 'needs_review' &&
+    ctx.outcome.collection
+  ) {
     await maybeSuggestCollection(ctx, link.userId, ctx.outcome.collection)
   }
 
@@ -203,16 +211,18 @@ type UserRow = {
   dailyAiLimitUntil: Date | null
 }
 
-async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
+async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow, prefs: UserPreferences) {
   const settings = await getAppSettings(db)
   const block = await aiBlockReason(owner, settings)
   if (block) ctx.log.info({ reason: block }, 'AI skipped for this link')
 
   // Someone already saved this URL: reuse the summary. Doesn't count against the 50.
-  const cached = await readCache(link.urlHash)
+  // The cache holds short summaries, so someone who asked for detailed ones gets their own.
+  const wantsDetailed = prefs.summaries && prefs.summaryLength === 'detailed'
+  const cached = wantsDetailed ? null : await readCache(link.urlHash)
   if (cached) {
     ctx.log.info({ hits: cached.hits + 1 }, 'shared cache hit: reusing summary')
-    return applyCached(ctx, link, cached, block, settings)
+    return applyCached(ctx, link, cached, block, settings, prefs)
   }
 
   const readStarted = Date.now()
@@ -237,6 +247,10 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
   if (block) {
     return finish(ctx, 'no_ai', { ...metadata, aiSkipReason: block })
   }
+  // Sorting and summaries both off in Settings: nothing to ask the AI, nothing spent.
+  if (!prefs.autoSort && !prefs.summaries) {
+    return finish(ctx, 'no_ai', { ...metadata, aiSkipReason: 'turned_off' })
+  }
 
   await assertOwned(ctx)
   const day = localDay(owner.timezone)
@@ -248,7 +262,9 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
   const { list, corrections } = await collectionContext(link.userId)
   let result: Awaited<ReturnType<typeof sortLink>>
   try {
-    result = await sortLink(page, list, corrections, ctx.signal)
+    // Summaries off: the short prompt (nothing is kept, so don't pay for a long one).
+    const length = prefs.summaries ? prefs.summaryLength : 'short'
+    result = await sortLink(page, list, corrections, length, ctx.signal)
   } catch (err) {
     if (ctx.signal?.aborted) throw new LostClaimError(true)
     if (!(err instanceof AiCallError)) throw err
@@ -263,7 +279,8 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
 
   const out = result.output
   const type = page.type ?? out.type
-  const confident = out.confidence >= settings.reviewConfidenceThreshold
+  // "Ask me when unsure" off: low-confidence picks are filed straight away too.
+  const confident = !prefs.askWhenUnsure || out.confidence >= settings.reviewConfidenceThreshold
   const copy =
     COPY_TYPES.includes(type) || page.text.length >= LONG_FORM_CHARS
       ? await storePageCopy(link.urlHash, page.text)
@@ -272,16 +289,19 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
   const readMinutes = out.readMinutes ?? metadata.readMinutes ?? null
 
   const mine = await userChoices(link.id)
+  // "Sort new links into collections" off: the link stays in Unsorted, nothing to review.
   const collectionId =
-    mine.collectionId ?? (await resolveCollection(link.userId, out.collection, confident))
+    mine.collectionId ??
+    (prefs.autoSort ? await resolveCollection(link.userId, out.collection, confident) : null)
+  const reviewed = mine.collectionId || confident || !prefs.autoSort
 
-  await finish(ctx, mine.collectionId || confident ? 'done' : 'needs_review', {
+  await finish(ctx, reviewed ? 'done' : 'needs_review', {
     ...metadata,
     type,
-    summary: out.summary,
+    summary: prefs.summaries ? out.summary : null,
     tags: mergeTags(mine.tags, out.tags),
     collectionId,
-    aiSuggestedCollection: out.collection,
+    aiSuggestedCollection: prefs.autoSort ? out.collection : null,
     aiConfidence: out.confidence,
     readMinutes,
     contentKey: copy?.key ?? null,
@@ -305,6 +325,8 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow) {
     model: AI_MODEL,
     refreshedAt: new Date(),
   }
+  // Only short summaries go in the shared cache (it serves everyone on the default length).
+  if (prefs.summaries && prefs.summaryLength !== 'short') return
   // Best effort: the link is already done, so a cache-write failure must not undo that.
   try {
     await db
@@ -345,6 +367,7 @@ async function applyCached(
   cached: typeof urlSummaryCache.$inferSelect,
   block: AiSkipReason | null,
   settings: AppSettings,
+  prefs: UserPreferences,
 ) {
   await db
     .update(urlSummaryCache)
@@ -355,8 +378,8 @@ async function applyCached(
   let suggested: string | null = null
   let confidence: number | null = null
   let status: LinkStatus = 'done'
-  // Already filed by the user: there's nothing to ask the AI.
-  if (!block && !link.collectionId) {
+  // Already filed by the user, or sorting turned off: there's nothing to ask the AI.
+  if (!block && !link.collectionId && prefs.autoSort) {
     await assertOwned(ctx)
     const { list, corrections } = await collectionContext(link.userId)
     try {
@@ -367,7 +390,8 @@ async function applyCached(
         ctx.signal,
       )
       await logCall(ctx, link, 'collection_only', usage)
-      const confident = output.confidence >= settings.reviewConfidenceThreshold
+      const confident =
+        !prefs.askWhenUnsure || output.confidence >= settings.reviewConfidenceThreshold
       collectionId = await resolveCollection(link.userId, output.collection, confident)
       suggested = output.collection
       confidence = output.confidence
@@ -387,7 +411,7 @@ async function applyCached(
     title: cached.title,
     description: cached.description,
     imageUrl: cached.imageUrl,
-    summary: cached.summary,
+    summary: prefs.summaries ? cached.summary : null,
     tags: mergeTags(mine.tags, cached.tags),
     readMinutes: cached.readMinutes,
     contentKey: cached.contentKey,

@@ -1,5 +1,6 @@
 'use client'
 
+import { CloudIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { formatBytes } from '@/components/library/link-display'
@@ -13,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { OFFLINE_MODES, type OfflineMode } from '@/lib/local-db'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
+import { Section } from './section'
 
 const MODE_TEXT: Record<OfflineMode, { label: string; desc: string }> = {
   all: { label: 'Everything I save', desc: 'Best for flights and patchy Wi-Fi.' },
@@ -72,19 +74,13 @@ export function OfflineSettings() {
         : `Last synced ${minutesAgo} ${minutesAgo === 1 ? 'minute' : 'minutes'} ago`
 
   return (
-    <section
-      aria-labelledby="h-off"
-      className="flex flex-col gap-4 rounded-[20px] border-2 border-border bg-card p-5 tablet:p-6"
+    <Section
+      id="offline"
+      icon={CloudIcon}
+      tile="bg-sky"
+      title="Offline & storage"
+      description="What’s kept on this device so it works without internet."
     >
-      <div className="flex flex-col gap-0.5">
-        <h2 id="h-off" className="font-display text-lg font-bold tracking-tight">
-          Offline &amp; storage
-        </h2>
-        <span className="text-sm text-muted-foreground">
-          What’s kept on this device so it works without internet.
-        </span>
-      </div>
-
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-sm font-bold">Save pages for offline automatically</legend>
         {OFFLINE_MODES.map((m) => (
@@ -183,14 +179,6 @@ export function OfflineSettings() {
           {status.syncing ? 'Syncing…' : 'Sync now'}
         </Button>
       </div>
-
-      <div className="flex flex-col">
-        <strong className="text-[15px]">Log out</strong>
-        <span className="text-sm text-muted-foreground">
-          Logging out removes your library and offline copies from this device. They stay in your
-          account.
-        </span>
-      </div>
-    </section>
+    </Section>
   )
 }

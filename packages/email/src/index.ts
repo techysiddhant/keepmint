@@ -29,6 +29,54 @@ export function verifyEmail(p: { appUrl: string; name: string; email: string; ur
   )
 }
 
+/** Step 1 of changing the login email: the current address approves the change. */
+export function approveEmailChangeEmail(p: {
+  appUrl: string
+  name: string
+  email: string
+  newEmail: string
+  url: string
+}) {
+  return build(
+    'Approve your new Keepmint email',
+    ActionEmail({
+      appUrl: p.appUrl,
+      preview: `Someone asked to move your account to ${p.newEmail}.`,
+      heading: 'Change your login email?',
+      greeting: `Hi ${firstName(p.name)},`,
+      body: `We got a request to change the email for your Keepmint account from ${p.email} to ${p.newEmail}. If that was you, tap the button. We’ll then send a link to ${p.newEmail} to confirm it.`,
+      cta: 'Yes, change my email',
+      url: p.url,
+      expiry: 'This link works for 24 hours.',
+      ignore:
+        'Didn’t ask for this? Ignore this email and your login stays the same, then change your password in Settings → Account.',
+    }),
+  )
+}
+
+/** Step 2 of changing the login email: the new address confirms it's real. */
+export function confirmNewEmailEmail(p: {
+  appUrl: string
+  name: string
+  newEmail: string
+  url: string
+}) {
+  return build(
+    'Confirm your new Keepmint email',
+    ActionEmail({
+      appUrl: p.appUrl,
+      preview: 'One tap and this becomes your login email.',
+      heading: 'Confirm your new email',
+      greeting: `Hi ${firstName(p.name)},`,
+      body: `Tap the button to make ${p.newEmail} the login email for your Keepmint account.`,
+      cta: 'Confirm my new email',
+      url: p.url,
+      expiry: 'This link works for 24 hours.',
+      ignore: 'Didn’t ask for this? You can ignore this email. Nothing will change.',
+    }),
+  )
+}
+
 export function resetPasswordEmail(p: {
   appUrl: string
   name: string

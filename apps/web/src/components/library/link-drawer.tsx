@@ -1,6 +1,6 @@
 'use client'
 
-import { isLinkBusy, isLinkStuck } from '@keepmint/core'
+import { isLinkBusy, isLinkStuck, type SyncLink } from '@keepmint/core'
 import {
   BookmarkIcon,
   CheckIcon,
@@ -8,9 +8,11 @@ import {
   ExternalLinkIcon,
   FileCheckIcon,
   RotateCwIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
+import Link from 'next/link'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -179,9 +181,7 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
             </Button>
           </div>
         ) : link.status === 'no_ai' ? (
-          <p className="rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm text-muted-foreground">
-            Not summarised — AI sorting was off or used up when this was saved.
-          </p>
+          <NoAiNote link={link} onSort={() => void retryLink(link.id)} />
         ) : null}
 
         <div className="flex flex-col gap-2">
@@ -352,5 +352,51 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
         )}
       </div>
     </>
+  )
+}
+
+/**
+ * A link saved without AI: why, and "Sort with AI" to run it now (it uses one of today's
+ * sorts, so it waits for midnight once they're gone).
+ */
+function NoAiNote({ link, onSort }: { link: SyncLink; onSort: () => void }) {
+  const { usage } = useLibrary()
+  const { online } = useSyncStatus()
+  if (link.aiSkipReason === 'turned_off') {
+    return (
+      <p className="rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm text-muted-foreground">
+        Not summarised or sorted — both were turned off in{' '}
+        <Link href="/app/settings?section=ai" className="font-bold text-foreground underline">
+          Settings → AI & sorting
+        </Link>{' '}
+        when you saved it.
+      </p>
+    )
+  }
+  const left = usage ? usage.limit - usage.used : 0
+  const canSort = online && Boolean(usage?.enabled) && left > 0
+  const why =
+    link.aiSkipReason === 'daily_limit' || link.aiSkipReason === 'import_over_allowance'
+      ? 'Saved without AI — that day’s AI sorts were used up.'
+      : 'Saved without AI — AI sorting wasn’t available then.'
+  return (
+    <div className="flex flex-col items-start gap-2.5 rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm">
+      <p className="text-muted-foreground">{why}</p>
+      <Button size="sm" disabled={!canSort} onClick={onSort}>
+        <SparklesIcon aria-hidden />
+        Sort with AI
+      </Button>
+      <span className="text-xs font-semibold text-muted-foreground">
+        {!online
+          ? 'Needs a connection.'
+          : !usage
+            ? 'Checking today’s AI sorts…'
+            : !usage.enabled
+              ? 'AI sorting is off for your account.'
+              : left > 0
+                ? `Uses 1 of today’s ${left} AI ${left === 1 ? 'sort' : 'sorts'} left.`
+                : 'No AI sorts left today. Try again after midnight.'}
+      </span>
+    </div>
   )
 }

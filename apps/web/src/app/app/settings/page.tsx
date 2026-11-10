@@ -1,25 +1,26 @@
 import type { Metadata } from 'next'
+import { redirect } from 'next/navigation'
+import { Suspense } from 'react'
 import { PageHeader } from '@/components/page-header'
-import { OfflineSettings } from '@/components/settings/offline-settings'
-import { Card, CardContent } from '@/components/ui/card'
+import { SettingsView } from '@/components/settings/settings-view'
+import { getSession } from '@/lib/session'
+import { getSettingsData } from '@/lib/settings'
 
 export const metadata: Metadata = { title: 'Settings' }
 
-export default function SettingsPage() {
+export default async function SettingsPage() {
+  const session = await getSession()
+  if (!session) redirect('/login')
+  const data = await getSettingsData(session.user.id, session.session.token)
   return (
-    <>
+    <div className="mx-auto max-w-290">
       <PageHeader
         title="Settings"
-        description="Changes save automatically unless a section asks you to confirm."
+        description="Pick a section. Changes save automatically unless a section asks you to confirm."
       />
-      <div className="flex max-w-200 flex-col gap-6">
-        <OfflineSettings />
-        <Card>
-          <CardContent className="text-muted-foreground">
-            Plan, profile, AI and account settings are coming in a later phase.
-          </CardContent>
-        </Card>
-      </div>
-    </>
+      <Suspense>
+        <SettingsView data={data} />
+      </Suspense>
+    </div>
   )
 }

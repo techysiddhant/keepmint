@@ -13,6 +13,7 @@ import {
   collectionPickSchema,
   LINK_TYPES,
   linkAiOutputSchema,
+  type SummaryLength,
 } from '@keepmint/core'
 import { env } from '../env'
 import type { PageRead } from './read-page'
@@ -49,9 +50,18 @@ export function costUsd(inputTokens: number, outputTokens: number) {
   return (inputTokens * AI_PRICE_PER_MTOK.input + outputTokens * AI_PRICE_PER_MTOK.output) / 1e6
 }
 
-const SYSTEM = `You file saved web links into a personal library.
+/** Settings → AI & sorting → Summary length. */
+const SUMMARY_RULE: Record<SummaryLength, string> = {
+  short: 'at most two short plain sentences saying what the page is and why it is useful',
+  detailed:
+    'one plain paragraph of 3 to 5 sentences: what the page covers, its main points and why it is useful',
+}
+/** Output budget per length (the rest of the reply is ~120 tokens). */
+const SORT_MAX_TOKENS: Record<SummaryLength, number> = { short: 350, detailed: 600 }
+
+const sortSystem = (length: SummaryLength) => `You file saved web links into a personal library.
 Given one page, reply with JSON only:
-- summary: at most two short plain sentences saying what the page is and why it is useful. No "This article…" opener, no marketing tone.
+- summary: ${SUMMARY_RULE[length]}. No "This article…" opener, no marketing tone.
 - tags: up to 5 short lower-case topic tags.
 - type: one of ${LINK_TYPES.join(', ')}. If a type is given as known, use it.
 - collection: the best collection for this link. Prefer an existing one when it fits. If none fits, suggest a short new name (1–3 words, Title Case, broad enough to hold similar links later, e.g. "Cooking", "Dev tools"). Use null only if nothing sensible fits.
@@ -156,17 +166,18 @@ export async function sortLink(
   page: PageRead,
   collections: AiCollection[],
   corrections: AiCorrection[],
+  summaryLength: SummaryLength,
   signal?: AbortSignal,
 ): Promise<{ output: CleanLinkAiOutput; usage: AiUsageInfo }> {
   const user = `${collectionBlock(collections, corrections)}\n\nPage:\n${buildPageInput(page)}`
   const { output, usage } = await call<Parameters<typeof cleanLinkAiOutput>[0]>(
-    SYSTEM,
+    sortSystem(summaryLength),
     user,
     zodOutputFormat(linkAiOutputSchema),
-    350,
+    SORT_MAX_TOKENS[summaryLength],
     signal,
   )
-  return { output: cleanLinkAiOutput(output), usage }
+  return { output: cleanLinkAiOutput(output, summaryLength), usage }
 }
 
 /** Shared-cache hit: summary already known, so only the collection is chosen (~300 tokens). */

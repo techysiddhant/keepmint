@@ -41,7 +41,7 @@ for (const { kind, url } of fixtures) {
     continue
   }
   try {
-    const { output, usage } = await sortLink(page, collections, [])
+    const { output, usage } = await sortLink(page, collections, [], 'short')
     calls++
     cost += usage.costUsd
     console.log(

@@ -37,9 +37,27 @@ function ModeTabs({ mode }: { mode: Mode }) {
   )
 }
 
-export function AuthForm({ mode, next = '/app' }: { mode: Mode; next?: string }) {
+export function AuthForm({
+  mode,
+  next = '/app',
+  closed = false,
+}: {
+  mode: Mode
+  next?: string
+  /** Just closed their account from Settings. */
+  closed?: boolean
+}) {
   return (
     <>
+      {closed && (
+        <p
+          role="status"
+          className="rounded-[14px] border-2 border-border bg-mint p-3.5 text-sm font-semibold text-sticker-ink"
+        >
+          Your account is closed and you’re signed out everywhere. Changed your mind? Email
+          hello@keepmint.store.
+        </p>
+      )}
       <ModeTabs mode={mode} />
       {mode === 'login' ? <LoginForm next={next} /> : <SignupForm />}
     </>

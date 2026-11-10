@@ -50,6 +50,8 @@ export const AI_SKIP_REASONS = [
   'kill_switch',
   'spend_ceiling',
   'import_over_allowance',
+  /** The user turned off both sorting and summaries in Settings → AI & sorting. */
+  'turned_off',
 ] as const
 export type AiSkipReason = (typeof AI_SKIP_REASONS)[number]
 
