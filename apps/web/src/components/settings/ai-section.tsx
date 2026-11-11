@@ -2,6 +2,7 @@
 
 import { SUMMARY_LENGTHS, type SummaryLength, type UserPreferences } from '@keepmint/core'
 import { SparklesIcon } from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { useSyncStatus } from '@/components/library/use-library'
@@ -41,6 +42,7 @@ const LENGTHS: Record<SummaryLength, { label: string; note: string }> = {
 
 /** AI & sorting: what Keepmint does with each new link. Changes save straight away. */
 export function AiSection({ initial }: { initial: UserPreferences }) {
+  const router = useRouter()
   const { online } = useSyncStatus()
   const [prefs, setPrefs] = useState(initial)
   const [saving, setSaving] = useState(false)
@@ -58,6 +60,9 @@ export function AiSection({ initial }: { initial: UserPreferences }) {
       if (!res.ok) throw new Error(String(res.status))
       const body = (await res.json()) as { preferences: UserPreferences }
       setPrefs(body.preferences)
+      // Tabs switch without a server round trip: refresh the page's copy, so coming back to
+      // this section shows what was just saved.
+      router.refresh()
       toast(done)
     } catch {
       setPrefs(before)

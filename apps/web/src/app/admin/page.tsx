@@ -1,25 +1,30 @@
-import Link from 'next/link'
-import { PageHeader } from '@/components/page-header'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent } from '@/components/ui/card'
+import type { Metadata } from 'next'
+import { AdminHeading } from '@/components/admin/admin-shell'
+import { OverviewView } from '@/components/admin/overview-view'
+import { getOverview } from '@/lib/admin/queries'
+import { requireAdmin } from '@/lib/session'
 
-// The real admin dashboard arrives in Phase 6.
-export default function AdminPage() {
+export const metadata: Metadata = { title: 'Overview' }
+
+export default async function AdminOverviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ range?: string }>
+}) {
+  const admin = await requireAdmin()
+  const range = (await searchParams).range === '30' ? 30 : 7
+  const tz = admin.timezone ?? 'UTC'
+  const data = await getOverview(range, tz)
+  const today = new Date().toLocaleDateString('en-GB', {
+    timeZone: tz,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+  })
   return (
     <>
-      <PageHeader title="Admin" description="Beta at a glance">
-        <Link href="/app" className="font-bold underline underline-offset-[3px]">
-          Back to the app
-        </Link>
-      </PageHeader>
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-3">
-          <Badge>Phase 6</Badge>
-          <span className="text-muted-foreground">
-            Users, AI usage, limits and the audit log arrive in Phase 6.
-          </span>
-        </CardContent>
-      </Card>
+      <AdminHeading title="Beta at a glance" sub={`${today} · live`} />
+      <OverviewView data={data} />
     </>
   )
 }

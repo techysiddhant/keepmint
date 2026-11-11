@@ -376,9 +376,11 @@ function NoAiNote({ link, onSort }: { link: SyncLink; onSort: () => void }) {
   const left = usage ? usage.limit - usage.used : 0
   const canSort = online && Boolean(usage?.enabled) && left > 0
   const why =
-    link.aiSkipReason === 'daily_limit' || link.aiSkipReason === 'import_over_allowance'
+    link.aiSkipReason === 'daily_limit'
       ? 'Saved without AI — that day’s AI sorts were used up.'
-      : 'Saved without AI — AI sorting wasn’t available then.'
+      : link.aiSkipReason === 'import_over_allowance'
+        ? 'Imported without AI — it was beyond your import’s AI allowance.'
+        : 'Saved without AI — AI sorting wasn’t available then.'
   return (
     <div className="flex flex-col items-start gap-2.5 rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm">
       <p className="text-muted-foreground">{why}</p>

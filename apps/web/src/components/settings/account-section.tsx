@@ -210,14 +210,21 @@ function PasswordForm({ onDone }: { onDone: (changed: boolean) => void }) {
       ))}
       <p className="text-[13px] text-muted-foreground">Other devices will be signed out.</p>
       <div className="flex justify-end gap-2.5">
-        <Button type="button" variant="outline" onClick={() => onDone(false)}>
-          Cancel
-        </Button>
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(submitting) => (
-            <Button type="submit" disabled={submitting}>
-              {submitting ? 'Updating…' : 'Update password'}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting}
+                onClick={() => onDone(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Updating…' : 'Update password'}
+              </Button>
+            </>
           )}
         </form.Subscribe>
       </div>
@@ -240,8 +247,10 @@ function CloseAccountDialog({
   const queryClient = useQueryClient()
   const userId = useLibraryUser()
   const [text, setText] = useState('')
+  const [password, setPassword] = useState('')
+  const [wrongPassword, setWrongPassword] = useState(false)
   const [busy, setBusy] = useState(false)
-  const ok = text.trim().toUpperCase() === 'DELETE'
+  const ok = text.trim().toUpperCase() === 'DELETE' && password.length > 0
 
   const close = async () => {
     setBusy(true)
@@ -249,8 +258,13 @@ function CloseAccountDialog({
       const res = await fetch('/api/account/close', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirm: 'DELETE' }),
+        body: JSON.stringify({ confirm: 'DELETE', password }),
       })
+      if (res.status === 400 && (await res.json().catch(() => ({}))).error === 'password') {
+        setBusy(false)
+        setWrongPassword(true)
+        return
+      }
       if (!res.ok) throw new Error(String(res.status))
     } catch {
       setBusy(false)
@@ -266,7 +280,13 @@ function CloseAccountDialog({
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (!o) setText('')
+        // While closing, the dialog stays: the account may already be closed.
+        if (busy) return
+        if (!o) {
+          setText('')
+          setPassword('')
+          setWrongPassword(false)
+        }
         onOpenChange(o)
       }}
     >
@@ -289,6 +309,21 @@ function CloseAccountDialog({
             Export your links
           </a>
         </p>
+        <Field data-invalid={wrongPassword}>
+          <FieldLabel htmlFor="del-password">Your password</FieldLabel>
+          <Input
+            id="del-password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value)
+              setWrongPassword(false)
+            }}
+            aria-invalid={wrongPassword}
+          />
+          {wrongPassword && <FieldError>That’s not your password.</FieldError>}
+        </Field>
         <Field>
           <FieldLabel htmlFor="del-confirm">Type DELETE to confirm</FieldLabel>
           <Input
@@ -299,7 +334,7 @@ function CloseAccountDialog({
           />
         </Field>
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             Keep my account
           </Button>
           <Button

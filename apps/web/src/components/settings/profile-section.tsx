@@ -39,6 +39,7 @@ export function ProfileSection({ data }: { data: SettingsData }) {
         if (error) {
           // The name (if changed) is already saved: only the email goes back.
           form.reset({ name, email: saved.email })
+          router.refresh()
           return void toast.error(
             error.status === 400 || error.status === 422
               ? 'That email can’t be used. Try another one.'

@@ -13,11 +13,27 @@ export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: 'bad_origin' }, { status: 403 })
   const session = await getSession()
   if (!session) return Response.json({ error: 'unauthorized' }, { status: 401 })
-  const body = (await request.json().catch(() => null)) as { confirm?: unknown } | null
+  const body = (await request.json().catch(() => null)) as {
+    confirm?: unknown
+    password?: unknown
+  } | null
   if (body?.confirm !== 'DELETE') return Response.json({ error: 'confirm' }, { status: 400 })
+  if (typeof body.password !== 'string' || !body.password) {
+    return Response.json({ error: 'password' }, { status: 400 })
+  }
+
+  // The current password, checked by Better Auth itself: a session alone (a borrowed
+  // laptop, a stolen cookie) can't close the account.
+  const auth = getAuth()
+  const requestHeaders = await headers()
+  const verified = await auth.api
+    .verifyPassword({ body: { password: body.password }, headers: requestHeaders })
+    .then((r) => r.status === true)
+    .catch(() => false)
+  if (!verified) return Response.json({ error: 'password' }, { status: 400 })
 
   // Ends this session and clears its cookie; softDeleteUser then ends every other one.
-  const signOut = await getAuth().api.signOut({ headers: await headers(), asResponse: true })
+  const signOut = await auth.api.signOut({ headers: requestHeaders, asResponse: true })
   await softDeleteUser(session.user.id)
 
   const res = Response.json({ ok: true })

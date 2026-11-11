@@ -6,6 +6,7 @@ import { env } from './env'
 import { type FillCollectionData, handleFillCollection } from './jobs/fill-collection'
 import { handlePing, type PingData } from './jobs/ping'
 import { handleProcessLink, type ProcessLinkData } from './jobs/process-link'
+import { handleSpendRollup } from './jobs/spend-rollup'
 import { log } from './logger'
 
 // Sentry is initialised in ./instrument.ts, loaded with --import before this file.
@@ -21,6 +22,7 @@ const QUEUE_OPTIONS = {
   // One AI call plus one UPDATE; retried once if the worker dies.
   [QUEUES.fillCollection]: { expireInSeconds: 120, retryLimit: 1, retryBackoff: true },
   [QUEUES.ping]: { expireInSeconds: 60, retryLimit: 0 },
+  [QUEUES.spendRollup]: { expireInSeconds: 300, retryLimit: 2, retryBackoff: true },
 } satisfies Record<(typeof QUEUES)[keyof typeof QUEUES], object>
 
 const boss = createBoss()
@@ -38,6 +40,9 @@ async function main() {
   // ~5 links at once stays well inside the API's rate limits.
   await boss.work<ProcessLinkData>(QUEUES.processLink, { localConcurrency: 5 }, handleProcessLink)
   await boss.work<FillCollectionData>(QUEUES.fillCollection, handleFillCollection)
+  await boss.work(QUEUES.spendRollup, handleSpendRollup)
+  // 00:20 UTC, after the day closes. Only copies totals; nothing is deleted.
+  await boss.schedule(QUEUES.spendRollup, '20 0 * * *', null, { tz: 'UTC' })
 
   log.info({ env: env.NODE_ENV, queues: Object.values(QUEUES) }, 'worker ready')
 }

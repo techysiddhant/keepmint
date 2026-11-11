@@ -35,9 +35,10 @@ export function PlanSection({ data }: { data: SettingsData }) {
   const mins = now ? minutesToMidnight(now, data.timezone) : null
   const resetIn = mins === null ? null : `${Math.floor(mins / 60)}h ${mins % 60}m`
 
-  // Today's bar follows the live count; earlier days come from the server.
+  // Today's bar follows the live count (which can also go down, after an admin reset);
+  // earlier days come from the server.
   const week = data.week.map((d, i) =>
-    i === data.week.length - 1 ? { ...d, count: Math.max(d.count, usage.used) } : d,
+    i === data.week.length - 1 ? { ...d, count: usage.used } : d,
   )
   const top = Math.max(limit, ...week.map((d) => d.count), 1)
   const daysHit = week.filter((d) => d.count >= limit).length

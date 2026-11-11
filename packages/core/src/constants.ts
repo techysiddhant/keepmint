@@ -64,6 +64,8 @@ export const QUEUES = {
   processImport: 'process-import',
   fillCollection: 'fill-collection',
   ping: 'ping',
+  /** Nightly copy of AI call totals into ai_spend_daily (no deletes). */
+  spendRollup: 'spend-rollup',
 } as const
 
 /** "Try a sample link" in the Add link dialog and the first-run screen. */
