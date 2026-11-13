@@ -5,6 +5,7 @@ import { pool } from './db'
 import { env } from './env'
 import { type FillCollectionData, handleFillCollection } from './jobs/fill-collection'
 import { handlePing, type PingData } from './jobs/ping'
+import { type ProcessImportData, processImport } from './jobs/process-import'
 import { handleProcessLink, type ProcessLinkData } from './jobs/process-link'
 import { handleSpendRollup } from './jobs/spend-rollup'
 import { log } from './logger'
@@ -17,8 +18,8 @@ import { log } from './logger'
  */
 const QUEUE_OPTIONS = {
   [QUEUES.processLink]: { expireInSeconds: 300, retryLimit: 2, retryBackoff: true },
-  // Phase 7 sets this properly; an import of ~1,000 links must not expire mid-run.
-  [QUEUES.processImport]: { expireInSeconds: 3600, retryLimit: 1, retryBackoff: true },
+  // One check-in of a running import (submit / collect batches); it re-sends itself.
+  [QUEUES.processImport]: { expireInSeconds: 600, retryLimit: 2, retryBackoff: true },
   // One AI call plus one UPDATE; retried once if the worker dies.
   [QUEUES.fillCollection]: { expireInSeconds: 120, retryLimit: 1, retryBackoff: true },
   [QUEUES.ping]: { expireInSeconds: 60, retryLimit: 0 },
@@ -40,6 +41,7 @@ async function main() {
   // ~5 links at once stays well inside the API's rate limits.
   await boss.work<ProcessLinkData>(QUEUES.processLink, { localConcurrency: 5 }, handleProcessLink)
   await boss.work<FillCollectionData>(QUEUES.fillCollection, handleFillCollection)
+  await boss.work<ProcessImportData>(QUEUES.processImport, processImport(boss))
   await boss.work(QUEUES.spendRollup, handleSpendRollup)
   // 00:20 UTC, after the day closes. Only copies totals; nothing is deleted.
   await boss.schedule(QUEUES.spendRollup, '20 0 * * *', null, { tz: 'UTC' })

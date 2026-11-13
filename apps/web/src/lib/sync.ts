@@ -2,6 +2,7 @@ import 'server-only'
 import {
   type AiUsage,
   detectTypeFromHost,
+  IMPORT_STUCK_AFTER_MS,
   parseLinkInput,
   QUEUES,
   STUCK_AFTER_MS,
@@ -180,9 +181,13 @@ async function applyChange(userId: string, c: Change): Promise<SyncResult> {
               or(
                 inArray(links.status, ['failed', 'no_ai']),
                 // A stuck link: its job was lost, so it would otherwise never finish.
+                // Imported links wait much longer (their turn, then the Batch API).
                 and(
                   inArray(links.status, ['queued', 'processing']),
-                  lt(links.updatedAt, new Date(Date.now() - STUCK_AFTER_MS)),
+                  lt(
+                    links.updatedAt,
+                    sql`now() - (case when ${links.source} = 'import' then ${IMPORT_STUCK_AFTER_MS}::int else ${STUCK_AFTER_MS}::int end) * interval '1 millisecond'`,
+                  ),
                 ),
               ),
             ),
@@ -456,6 +461,7 @@ function toSyncLink(r: typeof links.$inferSelect): SyncLink {
     finishedAt: iso(r.finishedAt),
     readMinutes: r.readMinutes,
     hasPageCopy: Boolean(r.contentKey),
+    imported: r.source === 'import',
     contentBytes: r.contentBytes,
     failReason: r.failReason,
     savedAt: r.savedAt.toISOString(),

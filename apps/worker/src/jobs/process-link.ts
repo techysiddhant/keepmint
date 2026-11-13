@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto'
 import {
   AI_MODEL,
   type AiSkipReason,
+  type CleanLinkAiOutput,
   COLLECTION_COLORS,
   type LinkStatus,
   type LinkType,
   localDay,
   normalizeLinkUrl,
   resolvePreferences,
+  type SummaryLength,
   type UserPreferences,
 } from '@keepmint/core'
 import {
@@ -17,6 +19,8 @@ import {
   collections,
   effectiveDailyLimit,
   getAppSettings,
+  importBatchItems,
+  importJobs,
   links,
   urlSummaryCache,
   user,
@@ -31,12 +35,21 @@ import {
   type AiCollection,
   type AiCorrection,
   type AiUsageInfo,
+  buildPageInput,
   pickCollection,
   sortLink,
 } from '../lib/ai'
-import { aiBlockReason, recordAiCall, refund, reserve, safeError } from '../lib/ai-budget'
+import {
+  aiBlockReason,
+  recordAiCall,
+  refund,
+  refundImportSort,
+  reserve,
+  reserveImportSort,
+  safeError,
+} from '../lib/ai-budget'
 import { storePageCopy } from '../lib/r2'
-import { estimateReadMinutes, readPage } from '../lib/read-page'
+import { estimateReadMinutes, type PageRead, readPage } from '../lib/read-page'
 import { log } from '../logger'
 
 export type ProcessLinkData = { linkId: string }
@@ -53,7 +66,7 @@ const COPY_TYPES: LinkType[] = ['article', 'recipe']
 const LONG_FORM_CHARS = 3000
 
 const GENERIC_FAILURE = 'Something went wrong reading this link. Try again.'
-const AI_FAILURE = 'Couldn’t summarise this link right now. Try again in a minute.'
+export const AI_FAILURE = 'Couldn’t summarise this link right now. Try again in a minute.'
 
 export async function handleProcessLink(jobs: Job<ProcessLinkData>[]) {
   for (const job of jobs) await processLink(job.data.linkId, job.signal)
@@ -72,6 +85,8 @@ type Ctx = {
   attempt: number
   signal?: AbortSignal
   reservedDay: string | null
+  /** An import AI sort taken but not yet handed to a batch (given back on error). */
+  importReserved?: boolean
   outcome?: { status: LinkStatus; reason?: string | null; collection?: string | null }
 }
 
@@ -171,6 +186,7 @@ export async function processLink(linkId: string, signal?: AbortSignal) {
     }
   } catch (err) {
     if (ctx.reservedDay) await refund(link.userId, ctx.reservedDay).catch(() => {})
+    if (ctx.importReserved) await refundImportSort(link.userId).catch(() => {})
     if (err instanceof LostClaimError) {
       ctx.log.info({ ms: Date.now() - started }, `stopped: ${err.message}`)
       // A cancelled job is retried by pg-boss: hand the link back so the retry can claim it
@@ -251,6 +267,7 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow, prefs: UserP
   if (!prefs.autoSort && !prefs.summaries) {
     return finish(ctx, 'no_ai', { ...metadata, aiSkipReason: 'turned_off' })
   }
+  if (await isImporting(link)) return queueImportSort(ctx, link, page, metadata, prefs)
 
   await assertOwned(ctx)
   const day = localDay(owner.timezone)
@@ -279,14 +296,37 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow, prefs: UserP
 
   const out = result.output
   const type = page.type ?? out.type
+  const copy = await storeCopy(ctx, link, page, type)
+  await applySort(ctx, link, out, {
+    metadata,
+    type,
+    readMinutes: out.readMinutes ?? metadata.readMinutes ?? null,
+    copy,
+    prefs,
+    settings,
+  })
+}
+
+/**
+ * Files a link with the AI's answer (from a normal call or an import batch): summary, tags,
+ * collection, and the shared-cache copy. The user's own choices win over the AI's.
+ */
+async function applySort(
+  ctx: Ctx,
+  link: LinkRow,
+  out: CleanLinkAiOutput,
+  o: {
+    metadata: LinkPatch
+    type: LinkType
+    readMinutes: number | null
+    copy: { key: string; bytes: number } | null
+    prefs: UserPreferences
+    settings: AppSettings
+  },
+) {
+  const { metadata, type, readMinutes, copy, prefs, settings } = o
   // "Ask me when unsure" off: low-confidence picks are filed straight away too.
   const confident = !prefs.askWhenUnsure || out.confidence >= settings.reviewConfidenceThreshold
-  const copy =
-    COPY_TYPES.includes(type) || page.text.length >= LONG_FORM_CHARS
-      ? await storePageCopy(link.urlHash, page.text)
-      : null
-  if (copy) ctx.log.debug({ key: copy.key, bytes: copy.bytes }, 'page copy stored')
-  const readMinutes = out.readMinutes ?? metadata.readMinutes ?? null
 
   const mine = await userChoices(link.id)
   // "Sort new links into collections" off: the link stays in Unsorted, nothing to review.
@@ -313,10 +353,10 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow, prefs: UserP
   const cache = {
     normalizedUrl: normalizeLinkUrl(link.url),
     type,
-    site: page.site,
-    title: page.title,
-    description: page.description,
-    imageUrl: page.imageUrl,
+    site: metadata.site ?? link.site,
+    title: metadata.title ?? link.title,
+    description: metadata.description ?? link.description,
+    imageUrl: metadata.imageUrl ?? link.imageUrl,
     summary: out.summary,
     tags: out.tags,
     readMinutes,
@@ -335,6 +375,157 @@ async function runPipeline(ctx: Ctx, link: LinkRow, owner: UserRow, prefs: UserP
       .onConflictDoUpdate({ target: urlSummaryCache.urlHash, set: cache })
   } catch (err) {
     ctx.log.warn(safeError(err), 'shared cache write failed')
+  }
+}
+
+/** Saves a clean text copy for reading offline (articles, recipes and long pages). */
+async function storeCopy(ctx: Ctx, link: LinkRow, page: PageRead, type: LinkType | null) {
+  const copy =
+    (type && COPY_TYPES.includes(type)) || page.text.length >= LONG_FORM_CHARS
+      ? await storePageCopy(link.urlHash, page.text)
+      : null
+  if (copy) ctx.log.debug({ key: copy.key, bytes: copy.bytes }, 'page copy stored')
+  return copy
+}
+
+// ── Bookmark imports ─────────────────────────────────────────────────────────────────
+
+/**
+ * An imported link's first run, while its import is still going. A link that already
+ * finished once (failed, or saved without AI) and is retried goes the everyday way, with the
+ * daily AI sorts, like any other link — even mid-import.
+ */
+async function isImporting(link: LinkRow) {
+  if (link.source !== 'import' || !link.importJobId || link.processedAt) return false
+  const [job] = await db
+    .select({ status: importJobs.status })
+    .from(importJobs)
+    .where(eq(importJobs.id, link.importJobId))
+  return job?.status === 'saving' || job?.status === 'sorting'
+}
+
+/**
+ * An imported link after its page is read. Within the user's one-time import allowance it
+ * waits for the next Batch API submission (half price, never the daily sorts); past it,
+ * it's saved without AI. Either way its page copy is kept for offline reading.
+ */
+async function queueImportSort(
+  ctx: Ctx,
+  link: LinkRow,
+  page: PageRead,
+  metadata: LinkPatch,
+  prefs: UserPreferences,
+) {
+  const copy = await storeCopy(ctx, link, page, page.type ?? link.type)
+  const content = { contentKey: copy?.key ?? null, contentBytes: copy?.bytes ?? null }
+  await assertOwned(ctx)
+  if (!(await reserveImportSort(link.userId))) {
+    return finish(ctx, 'no_ai', { ...metadata, ...content, aiSkipReason: 'import_over_allowance' })
+  }
+  ctx.importReserved = true
+  // Save what was read now; the link stays `processing` until its batch result comes back.
+  const rows = await db
+    .update(links)
+    .set({ ...metadata, ...content })
+    .where(owned(ctx))
+    .returning({ id: links.id })
+  if (!rows.length) throw new LostClaimError(false)
+  const length: SummaryLength = prefs.summaries ? prefs.summaryLength : 'short'
+  const added = await db
+    .insert(importBatchItems)
+    .values({
+      linkId: link.id,
+      jobId: link.importJobId as string,
+      userId: link.userId,
+      attempt: ctx.attempt,
+      knownType: page.type,
+      input: buildPageInput(page),
+      summaryLength: length,
+    })
+    // Read again by a newer claim before its result came back: the result goes to this
+    // claim instead (only while it's still open).
+    .onConflictDoUpdate({
+      target: importBatchItems.linkId,
+      set: { attempt: ctx.attempt },
+      setWhere: isNull(importBatchItems.doneAt),
+    })
+    .returning({ id: importBatchItems.linkId })
+  if (!added.length) {
+    // Its batch result was already written: never leave the link waiting for nothing.
+    await refundImportSort(link.userId)
+    ctx.importReserved = false
+    return finish(ctx, 'failed', { failReason: AI_FAILURE })
+  }
+  ctx.importReserved = false
+  ctx.outcome = { status: 'processing', reason: 'waiting for the import batch' }
+}
+
+export type BatchItem = typeof importBatchItems.$inferSelect
+
+/** The AI's answer for one imported link (or why there's none), from an ended batch. */
+export type BatchOutcome =
+  | { ok: true; output: CleanLinkAiOutput; usage: AiUsageInfo }
+  | { ok: false; code: string; usage: AiUsageInfo }
+
+/**
+ * Writes one batch result to its link: filed like any AI sort, or `failed` (with the import
+ * sort given back) when the request errored or expired. Only the claim that queued it may
+ * write, so a link the user deleted or retried meanwhile is left alone.
+ */
+export async function applyImportResult(item: BatchItem, result: BatchOutcome) {
+  const ctx: Ctx = {
+    log: log.child({ linkId: item.linkId, batchId: item.batchId }),
+    linkId: item.linkId,
+    attempt: item.attempt,
+    reservedDay: null,
+  }
+  await recordAiCall(ctx.log, {
+    userId: item.userId,
+    linkId: item.linkId,
+    kind: 'import_batch',
+    usage: result.usage,
+    errorCode: result.ok ? undefined : result.code,
+    batchId: item.batchId ?? undefined,
+  })
+  const [row] = await db
+    .select({ link: links, preferences: user.preferences })
+    .from(links)
+    .innerJoin(user, eq(user.id, links.userId))
+    .where(owned(ctx))
+  if (!row || row.link.deletedAt) {
+    if (!result.ok) await refundImportSort(item.userId)
+    return
+  }
+  try {
+    if (!result.ok) {
+      await refundImportSort(item.userId)
+      return await finish(ctx, 'failed', { failReason: AI_FAILURE })
+    }
+    const prefs = resolvePreferences(row.preferences)
+    const settings = await getAppSettings(db)
+    const out = result.output
+    const type = item.knownType ?? out.type
+    const copy = row.link.contentKey
+      ? { key: row.link.contentKey, bytes: row.link.contentBytes ?? 0 }
+      : null
+    await applySort(ctx, row.link, out, {
+      metadata: {},
+      type,
+      readMinutes: out.readMinutes ?? row.link.readMinutes ?? null,
+      copy,
+      prefs,
+      settings,
+    })
+    if (
+      prefs.suggestCollections &&
+      ctx.outcome?.status === 'needs_review' &&
+      ctx.outcome.collection
+    ) {
+      await maybeSuggestCollection(ctx, row.link.userId, ctx.outcome.collection)
+    }
+  } catch (err) {
+    if (err instanceof LostClaimError) return
+    throw err
   }
 }
 
@@ -438,7 +629,7 @@ async function userChoices(linkId: string) {
 const mergeTags = (mine: string[], ai: string[]) => [...new Set([...mine, ...ai])].slice(0, 20)
 
 /** The user's collections (names only, up to 30) and their 5 latest manual filings. */
-async function collectionContext(
+export async function collectionContext(
   userId: string,
 ): Promise<{ list: AiCollection[]; corrections: AiCorrection[] }> {
   const [list, corrections] = await Promise.all([

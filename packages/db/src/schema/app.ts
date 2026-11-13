@@ -79,7 +79,8 @@ export const importJobs = pgTable(
     id: uuid().primaryKey().defaultRandom(),
     userId: userRef(),
     status: importJobStatus().notNull().default('uploaded'),
-    fileKey: text().notNull(),
+    // The bookmarks file is read on the user's device and never uploaded, so there's no key.
+    fileKey: text(),
     fileName: text().notNull(),
     browser: text(),
     folders: jsonb().$type<Array<{ path: string; count: number; selected: boolean }>>(),
@@ -156,6 +157,38 @@ export const links = pgTable(
       .on(t.userId, t.status)
       .where(sql`${t.status} in ('queued', 'processing', 'failed', 'needs_review')`),
     index('links_search_idx').using('gin', t.search),
+    // Import progress and the import's check-ins count links per import.
+    index('links_import_job_idx').on(t.importJobId).where(sql`${t.importJobId} is not null`),
+  ],
+)
+
+/**
+ * Imported links waiting for, or sent to, the Claude Batch API (one row per link, kept).
+ * `input` is the page text the prompt is built from (at most AI_INPUT_CHAR_LIMIT chars).
+ */
+export const importBatchItems = pgTable(
+  'import_batch_items',
+  {
+    linkId: uuid()
+      .primaryKey()
+      .references(() => links.id),
+    jobId: uuid()
+      .notNull()
+      .references(() => importJobs.id),
+    userId: userRef(),
+    /** `links.attempts` when it was read: the result is only written to that same claim. */
+    attempt: smallint().notNull(),
+    knownType: linkType(),
+    input: text().notNull(),
+    summaryLength: text().notNull().default('short'),
+    batchId: text(),
+    submittedAt: timestamp({ withTimezone: true }),
+    doneAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('import_batch_items_job_idx').on(t.jobId),
+    index('import_batch_items_batch_idx').on(t.batchId),
   ],
 )
 

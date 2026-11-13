@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react'
 
 /** Which offline overlay is open (one at a time), so any screen can open one. */
-type Panel = 'sync' | 'install' | 'logout' | null
+type Panel = 'sync' | 'install' | 'logout' | 'import' | null
 
 let panel: Panel = null
 const listeners = new Set<() => void>()

@@ -16,18 +16,24 @@ export const SYNC_PULL_LIMIT = 500
  * lost or its worker died for good): the app stops waiting and offers Retry.
  */
 export const STUCK_AFTER_MS = 10 * 60 * 1000
+/**
+ * Imported links wait their turn behind everyday saves, then for the Batch API (results can
+ * take up to 24 hours), so they only count as stuck after this.
+ */
+export const IMPORT_STUCK_AFTER_MS = 26 * 60 * 60 * 1000
 
 export function isLinkBusy(l: { status: LinkStatus }) {
   return l.status === 'queued' || l.status === 'processing'
 }
 
 export function isLinkStuck(
-  l: { status: LinkStatus; updatedAt: string; pendingSync?: boolean },
+  l: { status: LinkStatus; updatedAt: string; pendingSync?: boolean; imported?: boolean },
   now = Date.now(),
 ) {
   // A save still waiting on this device hasn't reached the server: it can't be stuck there.
   if (l.pendingSync) return false
-  return isLinkBusy(l) && now - new Date(l.updatedAt).getTime() > STUCK_AFTER_MS
+  const after = l.imported ? IMPORT_STUCK_AFTER_MS : STUCK_AFTER_MS
+  return isLinkBusy(l) && now - new Date(l.updatedAt).getTime() > after
 }
 
 const id = z.uuid()
@@ -166,6 +172,8 @@ export type SyncLink = {
   failReason: string | null
   savedAt: string
   processedAt: string | null
+  /** Came from a bookmark import (its AI sort can take hours: see IMPORT_STUCK_AFTER_MS). */
+  imported?: boolean
   /** Last change on the server; tells a stuck link from one still being read. */
   updatedAt: string
   serverVersion: number

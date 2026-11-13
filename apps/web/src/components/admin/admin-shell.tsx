@@ -3,6 +3,7 @@
 import {
   ArrowLeftIcon,
   GaugeIcon,
+  ImportIcon,
   LayoutDashboardIcon,
   ListIcon,
   type LucideIcon,
@@ -19,6 +20,7 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboardIcon },
   { href: '/admin/users', label: 'Users', icon: UsersIcon },
   { href: '/admin/usage', label: 'AI usage', icon: GaugeIcon },
+  { href: '/admin/imports', label: 'Imports', icon: ImportIcon },
   { href: '/admin/audit', label: 'Audit log', icon: ListIcon },
 ]
 
@@ -31,7 +33,16 @@ function AdminBadge() {
 }
 
 /** Admin layout: sidebar on desktop, top bar everywhere, bottom tabs on phones. */
-export function AdminShell({ userCount, children }: { userCount: number; children: ReactNode }) {
+export function AdminShell({
+  userCount,
+  pendingImports,
+  children,
+}: {
+  userCount: number
+  /** Import requests waiting for an answer (a badge on "Imports"). */
+  pendingImports: number
+  children: ReactNode
+}) {
   const pathname = usePathname()
   const active = (href: string) =>
     href === '/admin' ? pathname === '/admin' : pathname.startsWith(href)
@@ -63,6 +74,12 @@ export function AdminShell({ userCount, children }: { userCount: number; childre
               <span className="flex-1">{label}</span>
               {href === '/admin/users' && (
                 <span className="text-xs text-muted-foreground">{userCount.toLocaleString()}</span>
+              )}
+              {href === '/admin/imports' && pendingImports > 0 && (
+                <span className="rounded-full border-2 border-sticker-ink bg-yellow px-1.75 text-xs text-sticker-ink">
+                  {pendingImports}
+                  <span className="sr-only"> waiting</span>
+                </span>
               )}
             </Link>
           ))}

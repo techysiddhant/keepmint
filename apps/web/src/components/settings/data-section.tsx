@@ -1,14 +1,16 @@
 'use client'
 
 import { DownloadIcon } from 'lucide-react'
+import { ImportButton, ImportSoonBadge, importStatusText } from '@/components/import/import-access'
+import { useImportState } from '@/components/import/use-import'
 import { useSyncStatus } from '@/components/library/use-library'
-import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Section } from './section'
 
-/** Import & export: importing opens in a later phase; export works now. */
+/** Import & export: importing opens per user once an admin approves; export always works. */
 export function DataSection() {
   const { online } = useSyncStatus()
+  const { data: importState } = useImportState()
   // Offline there's nothing to download from, so the link becomes a disabled button.
   const exportLink = (format: 'html' | 'json', label: string) =>
     online ? (
@@ -36,12 +38,14 @@ export function DataSection() {
         <div className="flex flex-col gap-2.5 rounded-[14px] border-2 border-dashed border-line p-4">
           <span className="flex flex-wrap items-center gap-2">
             <strong>Import browser bookmarks</strong>
-            <Badge variant="secondary">Coming soon</Badge>
+            <ImportSoonBadge />
           </span>
           <span className="text-sm text-muted-foreground">
-            Bring in bookmarks from Chrome, Safari, Firefox or Edge and Keepmint sorts them for you.
-            Importing opens to beta users soon.
+            {importStatusText(importState, online)}
           </span>
+          <div className="flex flex-wrap gap-2">
+            <ImportButton size="default" />
+          </div>
         </div>
         <div className="flex flex-col gap-2.5 rounded-[14px] border-2 border-border p-4">
           <strong>Export your data</strong>

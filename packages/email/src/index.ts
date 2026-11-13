@@ -99,3 +99,40 @@ export function resetPasswordEmail(p: {
     }),
   )
 }
+
+/** An admin approved the user's request to import bookmarks. */
+export function importApprovedEmail(p: { appUrl: string; name: string; aiSorts: number }) {
+  return build(
+    'Import is unlocked in Keepmint',
+    ActionEmail({
+      appUrl: p.appUrl,
+      preview: 'Bring your browser bookmarks over in one go.',
+      heading: 'Import is unlocked',
+      greeting: `Hi ${firstName(p.name)},`,
+      body: `Good news: you can now import your browser bookmarks into Keepmint. Export them from Chrome, Firefox, Safari or Edge as an .html file, then open Settings → Import & export.`,
+      cta: 'Import my bookmarks',
+      url: `${p.appUrl}/app/settings?section=data`,
+      expiry: `Your import includes ${p.aiSorts.toLocaleString('en-US')} AI sorts, on top of your daily ones. Every link is saved; AI summarises and sorts the first ${p.aiSorts.toLocaleString('en-US')}.`,
+      ignore: 'Your bookmarks file is read on your device and never uploaded.',
+    }),
+  )
+}
+
+/** An admin turned down the user's request to import bookmarks. */
+export function importDeniedEmail(p: { appUrl: string; name: string; note: string | null }) {
+  return build(
+    'About your Keepmint import request',
+    ActionEmail({
+      appUrl: p.appUrl,
+      preview: 'Not this time, but you can keep saving links as usual.',
+      heading: 'Not this time',
+      greeting: `Hi ${firstName(p.name)},`,
+      body: `Thanks for asking to import your bookmarks. We can’t open importing for your account just yet.${p.note ? ` A note from the team: “${p.note}”` : ''}`,
+      cta: 'Open Keepmint',
+      url: `${p.appUrl}/app`,
+      expiry:
+        'Everything else works as usual, and you can ask again later from Settings → Import & export.',
+      ignore: 'Questions? Just reply to this email.',
+    }),
+  )
+}

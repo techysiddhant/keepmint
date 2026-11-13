@@ -1,5 +1,5 @@
 import { AI_MODEL, type AiSkipReason } from '@keepmint/core'
-import { type AppSettings, aiCalls, aiUsageDaily } from '@keepmint/db'
+import { type AppSettings, aiCalls, aiUsageDaily, user } from '@keepmint/db'
 import { and, eq, gte, sql } from 'drizzle-orm'
 import type { Logger } from 'pino'
 import { db } from '../db'
@@ -56,15 +56,38 @@ export async function refund(userId: string, day: string) {
     )
 }
 
+/**
+ * One of the user's one-time import AI sorts, taken atomically (several links are read at
+ * once). False when the allowance is used up: the link is saved without AI.
+ */
+export async function reserveImportSort(userId: string) {
+  const rows = await db
+    .update(user)
+    .set({ importAiUsed: sql`${user.importAiUsed} + 1` })
+    .where(and(eq(user.id, userId), sql`${user.importAiUsed} < ${user.importAiAllowance}`))
+    .returning({ used: user.importAiUsed })
+  return rows.length > 0
+}
+
+/** A failed import sort doesn't count: give it back. */
+export async function refundImportSort(userId: string) {
+  await db
+    .update(user)
+    .set({ importAiUsed: sql`${user.importAiUsed} - 1` })
+    .where(and(eq(user.id, userId), sql`${user.importAiUsed} > 0`))
+}
+
 /** Logs a Claude call and records it in ai_calls (tokens + cost) for the admin screens. */
 export async function recordAiCall(
   log: Logger,
   call: {
     userId: string
     linkId: string | null
-    kind: 'sort' | 'collection_only' | 'fill_collection'
+    kind: 'sort' | 'collection_only' | 'fill_collection' | 'import_batch'
     usage: AiUsageInfo
     errorCode?: string
+    /** Message Batches API id (imports). */
+    batchId?: string
   },
 ) {
   const { usage, kind, errorCode } = call
@@ -88,6 +111,7 @@ export async function recordAiCall(
     status: errorCode ? 'error' : 'ok',
     errorCode: errorCode ?? null,
     latencyMs: usage.latencyMs,
+    batchId: call.batchId ?? null,
   })
 }
 

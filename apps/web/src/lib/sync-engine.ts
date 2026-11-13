@@ -4,6 +4,7 @@ import {
   isLinkBusy,
   isLinkStuck,
   type PageContentResponse,
+  STUCK_AFTER_MS,
   SYNC_PUSH_LIMIT,
   type SyncChange,
   type SyncCollection,
@@ -91,6 +92,18 @@ class LiveStore<T> {
 }
 
 /** One per signed-in user per tab: keeps the local database and the server in step. */
+/**
+ * An imported link long past its read, waiting for the Batch API (that can take hours).
+ * It doesn't keep the library polling: the import watcher syncs when results come in.
+ */
+function waitingForImportBatch(l: SyncLink, now: number) {
+  return (
+    l.imported === true &&
+    l.status === 'processing' &&
+    now - new Date(l.updatedAt).getTime() > STUCK_AFTER_MS
+  )
+}
+
 export class SyncEngine {
   readonly db: LocalDb
   private status: SyncStatus
@@ -507,7 +520,10 @@ export class SyncEngine {
       const busy = await this.db.links
         .where('status')
         .anyOf('queued', 'processing')
-        .filter((l) => !l.deletedAt && isLinkBusy(l) && !isLinkStuck(l, now))
+        .filter(
+          (l) =>
+            !l.deletedAt && isLinkBusy(l) && !isLinkStuck(l, now) && !waitingForImportBatch(l, now),
+        )
         .count()
       if (now < meta.expectChangesUntil) delay = FAST_POLL_MS
       else if (busy) {

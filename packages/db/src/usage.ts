@@ -5,6 +5,8 @@ import { aiUsageDaily, appSettings } from './schema'
 
 export type AppSettings = {
   defaultDailyAiLimit: number
+  /** Pre-filled when an admin approves an import request. */
+  defaultImportAllowance: number
   aiKillSwitch: boolean
   dailySpendCeilingUsd: number
   reviewConfidenceThreshold: number
@@ -20,6 +22,7 @@ export async function getAppSettings(db: Db): Promise<AppSettings> {
   }
   return {
     defaultDailyAiLimit: num('default_daily_ai_limit', DEFAULTS.dailyAiLimit),
+    defaultImportAllowance: num('default_import_allowance', DEFAULTS.importAllowance),
     aiKillSwitch: value.get('ai_kill_switch') === true,
     dailySpendCeilingUsd: num('daily_spend_ceiling_usd', DEFAULTS.dailySpendCeilingUsd),
     reviewConfidenceThreshold: num(

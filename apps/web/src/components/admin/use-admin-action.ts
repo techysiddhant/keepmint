@@ -18,6 +18,8 @@ export type AdminAction =
   | { action: 'ai'; userId: string; enabled: boolean; reason?: string | null }
   | { action: 'suspend'; userId: string; suspended: boolean; reason?: string | null }
   | { action: 'kill_switch'; on: boolean; reason?: string | null }
+  | { action: 'import_approve'; requestId: string; aiSorts: number }
+  | { action: 'import_deny'; requestId: string; note: string | null }
 
 /**
  * Runs an admin action (POST /api/admin), shows its result, then reloads the page's data.
@@ -38,6 +40,8 @@ export function useAdminAction() {
         message?: string
         changed?: number
         skipped?: number
+        /** Import decisions: false when the email to the user couldn't be sent. */
+        emailed?: boolean
       }
       if (!res.ok) {
         toast.error(json.message ?? 'That didn’t work. Check your connection and try again.')
@@ -47,7 +51,9 @@ export function useAdminAction() {
         // A bulk change leaves owner and closed accounts alone: say how many.
         description: json.skipped
           ? `${json.skipped} ${json.skipped === 1 ? 'account was' : 'accounts were'} skipped (owner or closed).`
-          : undefined,
+          : json.emailed === false
+            ? 'Saved, but the email to them didn’t send. They’ll still see it in the app.'
+            : undefined,
       })
       router.refresh()
       return json

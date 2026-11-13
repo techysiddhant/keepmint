@@ -12,6 +12,8 @@ import {
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { type ReactNode, useEffect } from 'react'
+import { ImportDialog } from '@/components/import/import-dialog'
+import { ImportWatcher } from '@/components/import/use-import'
 import { useAddLink } from '@/components/library/add-link'
 import { SearchBox } from '@/components/library/search-box'
 import { LogOutDialog, useLogOut } from '@/components/log-out'
@@ -215,6 +217,8 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
 
       <SyncPanel />
       <InstallDialog />
+      <ImportDialog />
+      <ImportWatcher />
       <LogOutDialog />
     </div>
   )

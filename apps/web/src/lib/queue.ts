@@ -23,7 +23,7 @@ export function getBoss() {
     await boss.start()
     // A new queue doesn't exist until the updated worker has started once; create it with
     // defaults so sends don't fail meanwhile (the worker then applies its own options).
-    for (const name of [QUEUES.processLink, QUEUES.fillCollection]) {
+    for (const name of [QUEUES.processLink, QUEUES.fillCollection, QUEUES.processImport]) {
       if (!(await boss.getQueue(name))) await boss.createQueue(name)
     }
     return boss

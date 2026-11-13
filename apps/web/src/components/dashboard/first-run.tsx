@@ -14,6 +14,13 @@ import {
 import Link from 'next/link'
 import type { ReactNode } from 'react'
 import {
+  ImportButton,
+  ImportSoonBadge,
+  importDone,
+  importStatusText,
+} from '@/components/import/import-access'
+import { useImportState } from '@/components/import/use-import'
+import {
   isReading,
   LINK_TYPE_DISPLAY,
   needsRetry,
@@ -77,7 +84,9 @@ export function FirstRun({
   const link = linkId ? links[linkId] : undefined
   const hasLinks = Object.keys(links).length > 0
   const install = useInstall()
-  const setupDone = Number(hasLinks) + Number(install.installed)
+  const { data: importState } = useImportState()
+  const imported = importDone(importState)
+  const setupDone = Number(hasLinks) + Number(install.installed) + Number(imported)
 
   return (
     <div className="mx-auto flex max-w-290 flex-col gap-6">
@@ -234,9 +243,11 @@ export function FirstRun({
                 }
               />
               <ChecklistItem
+                done={imported}
                 title="Import your browser bookmarks"
-                sub="Bring everything over from Chrome, Firefox or Safari."
-                soon
+                sub={importStatusText(importState, online)}
+                badge={imported ? undefined : <ImportSoonBadge />}
+                action={imported ? undefined : <ImportButton />}
               />
             </ul>
           </section>
@@ -433,13 +444,13 @@ function ChecklistItem({
   title,
   sub,
   done = false,
-  soon = false,
+  badge,
   action,
 }: {
   title: string
   sub: string
   done?: boolean
-  soon?: boolean
+  badge?: ReactNode
   action?: ReactNode
 }) {
   return (
@@ -450,7 +461,7 @@ function ChecklistItem({
         <span className="text-[13px] text-muted-foreground">{sub}</span>
         <span className="sr-only">{done ? ' (done)' : ' (to do)'}</span>
       </span>
-      {soon && <Badge variant="secondary">Coming soon</Badge>}
+      {badge}
       {action}
     </li>
   )

@@ -12,6 +12,8 @@ export const ACTION_NAME: Record<string, string> = {
   reactivate: 'Account reactivated',
   kill_switch_on: 'Kill switch on',
   kill_switch_off: 'Kill switch off',
+  import_approve: 'Import approved',
+  import_deny: 'Import denied',
 }
 
 export const ACTION_BG: Record<string, string> = {
@@ -23,6 +25,8 @@ export const ACTION_BG: Record<string, string> = {
   reactivate: 'bg-sky',
   kill_switch_on: 'bg-pink',
   kill_switch_off: 'bg-mint',
+  import_approve: 'bg-sky',
+  import_deny: 'bg-pink',
 }
 
 const limitText = (v: unknown) =>
@@ -63,6 +67,14 @@ export function describeAudit(e: AuditRow) {
         text: `${e.action === 'suspend' ? 'suspended' : 'reactivated'} ${who}`,
         change: e.action === 'suspend' ? 'Active → Suspended' : 'Suspended → Active',
       }
+    case 'import_approve':
+      return {
+        actor,
+        text: `unlocked importing for ${who}`,
+        change: `${typeof a.aiLeft === 'number' ? a.aiLeft.toLocaleString() : '?'} AI sorts for imports`,
+      }
+    case 'import_deny':
+      return { actor, text: `denied ${who}’s import request`, change: 'Requested → Denied' }
     case 'kill_switch_on':
     case 'kill_switch_off':
       return {

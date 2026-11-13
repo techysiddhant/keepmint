@@ -1,5 +1,5 @@
 import 'server-only'
-import { aiUsageDaily, appSettings, auditLog, session, user } from '@keepmint/db'
+import { aiUsageDaily, appSettings, auditLog, importRequests, session, user } from '@keepmint/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { getDb } from '../db'
 
@@ -264,6 +264,83 @@ export async function setSuspended(
       after: { suspended },
       reason,
     })
+  })
+}
+
+export const MAX_IMPORT_AI_SORTS = 5000
+
+/**
+ * Answer an import request. Approving unlocks importing with `aiSorts` one-time AI sorts
+ * for imports (any unused from before are replaced, not added to); denying keeps it locked, with an
+ * optional note for the email. Returns who to email; the email goes after the commit.
+ */
+export async function decideImport(
+  actor: Actor,
+  requestId: string,
+  decision: { approve: true; aiSorts: number } | { approve: false; note: string | null },
+) {
+  if (
+    decision.approve &&
+    (!Number.isInteger(decision.aiSorts) ||
+      decision.aiSorts < 1 ||
+      decision.aiSorts > MAX_IMPORT_AI_SORTS)
+  ) {
+    throw new AdminRefused(`Use a whole number from 1 to ${MAX_IMPORT_AI_SORTS.toLocaleString()}.`)
+  }
+  return getDb().transaction(async (tx) => {
+    const [req] = await tx
+      .select()
+      .from(importRequests)
+      .where(eq(importRequests.id, requestId))
+      .for('update')
+    if (!req) throw new AdminRefused('That request no longer exists.')
+    if (req.status !== 'pending') throw new AdminRefused('That request was already answered.')
+    const [t] = await loadTargets(tx, [req.userId])
+    if (!t) throw new AdminRefused('That user no longer exists.')
+    check(actor, t, 'usage')
+    const [before] = await tx
+      .select({
+        name: user.name,
+        access: user.importAccess,
+        allowance: user.importAiAllowance,
+        used: user.importAiUsed,
+      })
+      .from(user)
+      .where(eq(user.id, t.id))
+    const note = decision.approve ? null : decision.note?.trim().slice(0, 300) || null
+    await tx
+      .update(importRequests)
+      .set({
+        status: decision.approve ? 'approved' : 'denied',
+        decidedBy: actor.id,
+        decidedAt: new Date(),
+        aiAllowance: decision.approve ? decision.aiSorts : null,
+        adminNote: note,
+      })
+      .where(eq(importRequests.id, requestId))
+    await tx
+      .update(user)
+      .set(
+        decision.approve
+          ? {
+              importAccess: 'approved',
+              importAiAllowance: sql`${user.importAiUsed} + ${decision.aiSorts}`,
+              updatedAt: new Date(),
+            }
+          : { importAccess: 'denied', updatedAt: new Date() },
+      )
+      .where(eq(user.id, t.id))
+    const aiLeft = Math.max(0, (before?.allowance ?? 0) - (before?.used ?? 0))
+    await audit(tx, actor, {
+      target: t.id,
+      action: decision.approve ? 'import_approve' : 'import_deny',
+      before: { access: before?.access ?? 'none', aiLeft },
+      after: decision.approve
+        ? { access: 'approved', aiLeft: decision.aiSorts }
+        : { access: 'denied' },
+      reason: note,
+    })
+    return { email: t.email, name: before?.name ?? '' }
   })
 }
 

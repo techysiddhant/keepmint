@@ -18,6 +18,7 @@ const CATEGORIES: { key: AuditCategory; label: string }[] = [
   { key: 'reset', label: 'Usage resets' },
   { key: 'ai', label: 'AI on / off' },
   { key: 'status', label: 'Account status' },
+  { key: 'import', label: 'Imports' },
   { key: 'system', label: 'Kill switch' },
 ]
 

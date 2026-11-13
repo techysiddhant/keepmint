@@ -40,7 +40,13 @@ export type AdminUserRow = {
 }
 
 /** The timestamp columns these queries return (only these are converted, never user text). */
-const TIMESTAMP_KEYS = new Set(['createdAt', 'lastActiveAt', 'customUntil'])
+const TIMESTAMP_KEYS = new Set([
+  'createdAt',
+  'lastActiveAt',
+  'customUntil',
+  'requestedAt',
+  'decidedAt',
+])
 
 /** A timestamp from a raw query (a Date or Postgres' text form) as ISO 8601 in UTC. */
 function toIso(v: unknown) {
@@ -355,7 +361,15 @@ export async function getOverview(range: OverviewRange, adminTz: string) {
 
 // ── Audit log ─────────────────────────────────────────────────────────────
 
-export const AUDIT_CATEGORIES = ['all', 'limit', 'reset', 'ai', 'status', 'system'] as const
+export const AUDIT_CATEGORIES = [
+  'all',
+  'limit',
+  'reset',
+  'ai',
+  'status',
+  'import',
+  'system',
+] as const
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number]
 
 const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all'>, string[]> = {
@@ -363,6 +377,7 @@ const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all'>, string[]> = {
   reset: ['reset'],
   ai: ['ai_off', 'ai_on'],
   status: ['suspend', 'reactivate'],
+  import: ['import_approve', 'import_deny'],
   system: ['kill_switch_on', 'kill_switch_off'],
 }
 
@@ -440,4 +455,51 @@ export async function atLimitUserIds(adminTz: string, viewerId: string) {
     .filter((u) => !u.closed && u.limit > 0 && u.used >= u.limit)
     .filter((u) => !isOwner(u.role) || u.id === viewerId)
     .map((u) => u.id)
+}
+
+export type ImportRequestRow = {
+  id: string
+  status: 'pending' | 'approved' | 'denied'
+  message: string | null
+  requestedAt: string
+  decidedAt: string | null
+  aiAllowance: number | null
+  adminNote: string | null
+  decidedBy: string | null
+  userId: string
+  name: string
+  email: string
+  closed: boolean
+  links: number
+  aiLeft: number
+}
+
+/** Import requests: pending ones first (oldest first, so nobody waits), then the latest answers. */
+export async function listImportRequests() {
+  return rows<ImportRequestRow>(sql`
+    select r.id, r.status, r.message, r.requested_at as "requestedAt", r.decided_at as "decidedAt",
+      r.ai_allowance as "aiAllowance", r.admin_note as "adminNote",
+      d.name as "decidedBy",
+      u.id as "userId", u.name, u.email, (u.deleted_at is not null) as closed,
+      greatest(0, u.import_ai_allowance - u.import_ai_used)::int as "aiLeft",
+      (select count(*)::int from links l where l.user_id = u.id and l.deleted_at is null) as links
+    from import_requests r
+    join "user" u on u.id = r.user_id
+    left join "user" d on d.id = r.decided_by
+    order by (r.status = 'pending' and u.deleted_at is null) desc,
+      case when r.status = 'pending' and u.deleted_at is null then r.requested_at end asc,
+      coalesce(r.decided_at, r.requested_at) desc
+    limit 200`)
+}
+
+/**
+ * Pending import requests, for the sidebar badge. A closed account's request can't be
+ * answered, so it doesn't count as waiting.
+ */
+export async function pendingImportCount() {
+  const [row] = await rows<{ n: number }>(
+    sql`select count(*)::int as n from import_requests r join "user" u on u.id = r.user_id
+      where r.status = 'pending' and u.deleted_at is null`,
+  )
+  return row?.n ?? 0
 }

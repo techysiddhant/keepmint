@@ -180,6 +180,92 @@ export async function sortLink(
   return { output: cleanLinkAiOutput(output, summaryLength), usage }
 }
 
+// ── Bookmark imports: the same sort prompt, sent through the Message Batches API ──────
+
+/** Batch API requests cost half the normal price. */
+export const batchCostUsd = (inputTokens: number, outputTokens: number) =>
+  costUsd(inputTokens, outputTokens) / 2
+
+const sortFormat = zodOutputFormat(linkAiOutputSchema)
+
+/** One imported link's sort request, built from the page text kept when it was read. */
+export function sortBatchRequest(
+  linkId: string,
+  pageInput: string,
+  collections: AiCollection[],
+  corrections: AiCorrection[],
+  summaryLength: SummaryLength,
+): Anthropic.Messages.BatchCreateParams.Request {
+  return {
+    custom_id: linkId,
+    params: {
+      model: AI_MODEL,
+      max_tokens: SORT_MAX_TOKENS[summaryLength],
+      thinking: { type: 'disabled' },
+      output_config: {
+        effort: 'low',
+        format: { type: sortFormat.type, schema: sortFormat.schema },
+      },
+      system: sortSystem(summaryLength),
+      messages: [
+        {
+          role: 'user',
+          content: `${collectionBlock(collections, corrections)}\n\nPage:\n${pageInput}`,
+        },
+      ],
+    },
+  }
+}
+
+/** Sends the requests as one batch; returns its id. */
+export async function submitBatch(requests: Anthropic.Messages.BatchCreateParams.Request[]) {
+  const batch = await client().messages.batches.create({ requests })
+  return batch.id
+}
+
+/** True once every request in the batch has a result. */
+export async function batchEnded(batchId: string) {
+  const batch = await client().messages.batches.retrieve(batchId)
+  return batch.processing_status === 'ended'
+}
+
+/** Every result of an ended batch, as it streams in. */
+export async function batchResults(batchId: string) {
+  return client().messages.batches.results(batchId)
+}
+
+/** A batch result for one link: the cleaned output, or why there isn't one. */
+export function readSortResult(
+  result: Anthropic.Messages.MessageBatchResult,
+  summaryLength: SummaryLength,
+):
+  | { ok: true; output: CleanLinkAiOutput; usage: AiUsageInfo }
+  | { ok: false; code: string; usage: AiUsageInfo } {
+  if (result.type !== 'succeeded') {
+    return {
+      ok: false,
+      code: `batch_${result.type}`,
+      usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, latencyMs: 0 },
+    }
+  }
+  const m = result.message
+  const usage = {
+    inputTokens: m.usage.input_tokens,
+    outputTokens: m.usage.output_tokens,
+    costUsd: batchCostUsd(m.usage.input_tokens, m.usage.output_tokens),
+    latencyMs: 0,
+  }
+  if (m.stop_reason === 'refusal') return { ok: false, code: 'refusal', usage }
+  if (m.stop_reason === 'max_tokens') return { ok: false, code: 'max_tokens', usage }
+  const text = m.content.find((c) => c.type === 'text')?.text
+  try {
+    if (!text) throw new Error('no text')
+    return { ok: true, output: cleanLinkAiOutput(sortFormat.parse(text), summaryLength), usage }
+  } catch {
+    return { ok: false, code: 'bad_output', usage }
+  }
+}
+
 /** Shared-cache hit: summary already known, so only the collection is chosen (~300 tokens). */
 export async function pickCollection(
   link: { title: string; summary: string; tags: string[] },
