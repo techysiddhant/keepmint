@@ -10,13 +10,13 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@react-email/render": "2.2.0",
+    "@react-email/render": "2.3.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-email": "6.11.6"
+    "react-email": "6.11.16"
   },
   "devDependencies": {
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "6.0.3"
   }
