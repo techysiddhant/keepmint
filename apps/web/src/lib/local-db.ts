@@ -1,6 +1,13 @@
 'use client'
 
-import type { AiUsage, SyncChange, SyncCollection, SyncLink, SyncSuggestion } from '@keepmint/core'
+import type {
+  AiUsage,
+  PullCursor,
+  SyncChange,
+  SyncCollection,
+  SyncLink,
+  SyncSuggestion,
+} from '@keepmint/core'
 import Dexie, { type Table } from 'dexie'
 
 /** A change made on this device, kept until the server has it. */
@@ -32,8 +39,8 @@ export const OFFLINE_MODES = ['all', 'later', 'off'] as const
 export type OfflineMode = (typeof OFFLINE_MODES)[number]
 
 export type Meta = {
-  /** Highest server_version seen; the next pull asks for anything newer. */
-  cursor: number
+  /** Where the next pull starts (see PullCursor); '' pulls everything. */
+  pullCursor: PullCursor
   /** A pull has finished at least once, so an empty library really is empty. */
   pulled: boolean
   lastSyncAt: number
@@ -51,7 +58,7 @@ export type Meta = {
 }
 
 export const META_DEFAULTS: Meta = {
-  cursor: 0,
+  pullCursor: '',
   pulled: false,
   lastSyncAt: 0,
   usage: null,

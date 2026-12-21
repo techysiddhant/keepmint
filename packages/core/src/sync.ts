@@ -11,6 +11,44 @@ import {
 export const SYNC_PUSH_LIMIT = 100
 /** Most rows one pull returns; `hasMore` tells the client to pull again. */
 export const SYNC_PULL_LIMIT = 500
+
+/**
+ * Where the next pull starts: the (transaction id, server_version) of the last row the device
+ * has, as "<txid>.<version>" ('' = from the start). The server pages in that order and only
+ * returns rows whose transaction had ended before the pull began, so a write that commits
+ * late is never skipped and one transaction's rows (an import: thousands) can span pages.
+ */
+export type PullCursor = string
+
+const PULL_CURSOR = /^(\d{1,20})\.(\d{1,19})$/
+
+/** The cursor's parts, or null for '' (from the start) and anything malformed. */
+export function parsePullCursor(cursor: PullCursor): { txid: bigint; version: bigint } | null {
+  const m = PULL_CURSOR.exec(cursor)
+  if (!m?.[1] || !m[2]) return null
+  const txid = BigInt(m[1])
+  const version = BigInt(m[2])
+  // xid8 is unsigned 64-bit, server_version a signed bigint.
+  if (txid >= 2n ** 64n || version >= 2n ** 63n) return null
+  return { txid, version }
+}
+
+export function isPullCursor(value: string) {
+  return value === '' || parsePullCursor(value) !== null
+}
+
+export function formatPullCursor(txid: string | bigint, version: string | number | bigint) {
+  return `${txid}.${version}`
+}
+
+/** Negative when `a` is earlier, 0 when equal; '' is before everything. */
+export function comparePullCursors(a: PullCursor, b: PullCursor) {
+  const pa = parsePullCursor(a)
+  const pb = parsePullCursor(b)
+  if (!pa || !pb) return (pa ? 1 : 0) - (pb ? 1 : 0)
+  if (pa.txid !== pb.txid) return pa.txid < pb.txid ? -1 : 1
+  return pa.version === pb.version ? 0 : pa.version < pb.version ? -1 : 1
+}
 /**
  * A link still queued/processing this long after its last change is stuck (its job was
  * lost or its worker died for good): the app stops waiting and offers Retry.
@@ -209,8 +247,8 @@ export type AiUsage = { used: number; limit: number; enabled: boolean }
 export type SyncPullResponse = {
   links: SyncLink[]
   collections: SyncCollection[]
-  /** Pass back as `since` on the next pull. */
-  cursor: number
+  /** Pass back as `after` on the next pull. */
+  next: PullCursor
   hasMore: boolean
   usage: AiUsage
   /** Open suggestions (few rows, so all of them on every pull). */

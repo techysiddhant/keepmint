@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  comparePullCursors,
   isLinkBusy,
   isLinkStuck,
   type PageContentResponse,
@@ -24,8 +25,6 @@ import {
   type PageCopy,
 } from './local-db'
 
-/** Rows newer than the cursor can commit slightly out of order; re-read a few. */
-const PULL_OVERLAP = 50
 const POLL_MS = 15_000
 /** Right after a save, poll faster so the summary shows up within seconds. */
 const FAST_POLL_MS = 3_000
@@ -449,7 +448,7 @@ export class SyncEngine {
     const meta = await db.getMeta()
     // After a refusal, read everything again so the device matches the server.
     const full = this.repull
-    let cursor = full ? 0 : meta.cursor
+    let cursor = full ? '' : meta.pullCursor
     this.repull = false
     const links: SyncLink[] = []
     const collections: SyncCollection[] = []
@@ -457,11 +456,11 @@ export class SyncEngine {
     let suggestions = meta.suggestions
     let more = true
     while (more) {
-      const page = await pullChanges(Math.max(0, cursor - PULL_OVERLAP))
-      const previous = cursor
-      cursor = Math.max(previous, page.cursor)
+      const page = await pullChanges(cursor)
       // Only page on while the cursor actually moves forward, so a bad page can't loop.
-      more = page.hasMore && page.cursor > previous
+      const moved = comparePullCursors(page.next, cursor) > 0
+      if (moved) cursor = page.next
+      more = page.hasMore && moved
       links.push(...page.links)
       collections.push(...page.collections)
       usage = page.usage
@@ -469,7 +468,7 @@ export class SyncEngine {
     }
 
     await db.transaction('rw', [db.links, db.collections, db.meta, db.outbox], async () => {
-      // Only rows that really changed are written (the overlap re-reads some every time),
+      // Only rows that really changed are written (a full re-read brings back every row),
       // so a sync that finds nothing new doesn't make every screen re-render.
       const newer = <T extends { serverVersion: number }>(rows: T[], have: (T | undefined)[]) =>
         rows.filter((r, i) => {
@@ -487,8 +486,7 @@ export class SyncEngine {
       if (changedCollections.length) await db.collections.bulkPut(changedCollections)
 
       const next: Partial<Meta> = { lastSyncAt: Date.now() }
-      const nextCursor = Math.max(cursor, meta.cursor)
-      if (nextCursor !== meta.cursor) next.cursor = nextCursor
+      if (comparePullCursors(cursor, meta.pullCursor) > 0) next.pullCursor = cursor
       if (!meta.pulled) next.pulled = true
       if (JSON.stringify(usage) !== JSON.stringify(meta.usage)) next.usage = usage
       if (JSON.stringify(suggestions) !== JSON.stringify(meta.suggestions)) {

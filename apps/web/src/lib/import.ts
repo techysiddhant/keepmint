@@ -210,7 +210,7 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
     })
   }
 
-  let queued: { jobId: string; linkIds: string[]; collectionIds: string[] } | null = null
+  let queued: { jobId: string; linkIds: string[] } | null = null
   const result = await db.transaction(async (tx): Promise<StartResult> => {
     const [u] = await tx
       .select({ access: user.importAccess, deletedAt: user.deletedAt })
@@ -266,7 +266,6 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
     // Folders → collections: an existing collection with the same name is reused. One read
     // for the existing ones, one insert for the rest (a name taken meanwhile is looked up).
     const collectionIds = new Map<string, string>()
-    const createdIds: string[] = []
     if (input.foldersToCollections) {
       const byKey = new Map<string, string>()
       for (const f of fresh) if (f.folder) byKey.set(f.folder.toLowerCase(), f.folder)
@@ -307,7 +306,6 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
             .returning({ id: collections.id, key: sql<string>`lower(${collections.name})` })
           for (const c of made) {
             collectionIds.set(c.key, c.id)
-            createdIds.push(c.id)
           }
         }
         // Any name that conflicted was made meanwhile: use that one.
@@ -365,32 +363,18 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
         .where(eq(importJobs.id, job.id))
     }
 
-    queued = { jobId: job.id, linkIds: ids, collectionIds: createdIds }
+    queued = { jobId: job.id, linkIds: ids }
     return { ok: true, jobId: job.id, saved: ids.length, skipped: input.links.length - ids.length }
   })
   // After the commit (the job routes must see the rows). Imported links run in their own,
   // smaller lane, so a big import never holds up a link someone saves meanwhile. Links whose
-  // job couldn't be sent stay `queued` and are picked up by the daily sweep.
+  // job couldn't be sent stay `queued`; the import's check-ins re-send them once it stalls.
   // Set inside the transaction callback (TypeScript can't see that), hence the cast.
-  const done = queued as { jobId: string; linkIds: string[]; collectionIds: string[] } | null
+  // No sync-version refresh is needed: the pull cursor holds back rows of transactions that
+  // haven't ended yet, so a long import transaction can't be skipped by a device.
+  const done = queued as { jobId: string; linkIds: string[] } | null
   if (done) {
-    const { jobId, linkIds, collectionIds } = done
-    // This transaction ran a while, and its rows got sync versions when they were written.
-    // A device that synced meanwhile may already be past those versions, so give the rows
-    // fresh ones now (an update does that), or they'd never reach it.
-    try {
-      await db.execute(sql`update links set updated_at = now() where import_job_id = ${jobId}`)
-      if (collectionIds.length) {
-        await db
-          .update(collections)
-          .set({ updatedAt: new Date() })
-          .where(inArray(collections.id, collectionIds))
-      }
-    } catch (err) {
-      // The import's first check-in refreshes the collections again, and every link gets a
-      // new version when it's read, so nothing stays hidden from a device.
-      console.error('[import] could not refresh sync versions', (err as Error)?.name)
-    }
+    const { jobId, linkIds } = done
     await enqueueLinks(linkIds, 'import')
     await enqueueImportCheck(jobId, 20)
   }

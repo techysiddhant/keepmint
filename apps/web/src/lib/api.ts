@@ -1,5 +1,6 @@
 import type {
   PageContentResponse,
+  PullCursor,
   SearchResponse,
   SyncChange,
   SyncPullResponse,
@@ -22,9 +23,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-/** Rows changed after `since` (see /api/sync/pull). */
-export function pullChanges(since: number) {
-  return request<SyncPullResponse>(`/api/sync/pull?since=${since}`)
+/** Rows changed after the cursor (see /api/sync/pull and PullCursor). */
+export function pullChanges(after: PullCursor) {
+  return request<SyncPullResponse>(`/api/sync/pull?after=${encodeURIComponent(after)}`)
 }
 
 /** Sends device changes; one result per change, in order (see /api/sync/push). */

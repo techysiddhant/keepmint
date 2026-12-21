@@ -61,25 +61,12 @@ type Log = typeof log
 
 /** Returns where the import stands after this check-in. */
 async function tick(jobId: string, jlog: Log): Promise<'saving' | 'sorting' | 'done'> {
-  const [before] = await db
-    .select({ lastCheckAt: importJobs.lastCheckAt })
-    .from(importJobs)
-    .where(eq(importJobs.id, jobId))
   const [job] = await db
     .update(importJobs)
     .set({ lastCheckAt: new Date() })
     .where(eq(importJobs.id, jobId))
     .returning()
   if (!job || job.status === 'done' || job.status === 'failed') return 'done'
-  // First check-in: the import's own write has long committed, so give its folder
-  // collections a fresh sync version once more. A device that pulled past them while the
-  // import was being saved (or if the refresh right after it failed) gets them now.
-  if (before && !before.lastCheckAt) {
-    await db.execute(sql`
-      update collections set updated_at = now()
-      where id in (select distinct collection_id from links
-                   where import_job_id = ${jobId} and collection_id is not null)`)
-  }
 
   // Links still to be read: queued, or being read now (processing without a batch item).
   const [{ toRead } = { toRead: 0 }] = await db

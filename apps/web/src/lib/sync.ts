@@ -2,7 +2,9 @@ import 'server-only'
 import {
   type AiUsage,
   detectTypeFromHost,
+  formatPullCursor,
   IMPORT_STUCK_AFTER_MS,
+  type PullCursor,
   parseLinkInput,
   STUCK_AFTER_MS,
   SYNC_PULL_LIMIT,
@@ -22,9 +24,10 @@ import {
   effectiveDailyLimit,
   getAppSettings,
   links,
+  pullRowsAfter,
   user,
 } from '@keepmint/db'
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { after } from 'next/server'
 import type { z } from 'zod'
 import { enqueue, enqueueLinks } from '@/server/jobs/queue'
@@ -532,24 +535,16 @@ export async function aiUsageFor(userId: string): Promise<AiUsage> {
 }
 
 /**
- * Rows changed after `since` (deletes included), oldest first. Links and collections
- * share one version sequence, so the merged list gives a single cursor.
+ * Rows changed since the device last pulled (deletes included), in (sync_txid, server_version)
+ * order. Only rows whose transaction ended before this pull began are returned: everything
+ * below that horizon is final, and any transaction still running (or not started) gets a txid
+ * at or above it, so a write that commits late lands after the cursor instead of behind it.
+ * Rows of one transaction share its txid, so a large import pages safely by server_version.
  */
-export async function pullChanges(userId: string, since: number): Promise<SyncPullResponse> {
+export async function pullChanges(userId: string, cursor: PullCursor): Promise<SyncPullResponse> {
   const db = getDb()
-  const [linkRows, collectionRows, usage, suggestions] = await Promise.all([
-    db
-      .select()
-      .from(links)
-      .where(and(eq(links.userId, userId), gt(links.serverVersion, since)))
-      .orderBy(asc(links.serverVersion))
-      .limit(SYNC_PULL_LIMIT + 1),
-    db
-      .select()
-      .from(collections)
-      .where(and(eq(collections.userId, userId), gt(collections.serverVersion, since)))
-      .orderBy(asc(collections.serverVersion))
-      .limit(SYNC_PULL_LIMIT + 1),
+  const [rows, usage, suggestions] = await Promise.all([
+    pullRowsAfter(db, userId, cursor),
     aiUsageFor(userId),
     db
       .select({
@@ -563,18 +558,13 @@ export async function pullChanges(userId: string, since: number): Promise<SyncPu
         and(eq(collectionSuggestions.userId, userId), eq(collectionSuggestions.status, 'open')),
       ),
   ])
-  const merged = [
-    ...linkRows.map((r) => ({ v: r.serverVersion, link: r })),
-    ...collectionRows.map((r) => ({ v: r.serverVersion, collection: r })),
-  ].sort((a, b) => a.v - b.v)
-  const page = merged.slice(0, SYNC_PULL_LIMIT)
+  const page = rows.slice(0, SYNC_PULL_LIMIT)
+  const last = page.at(-1)
   return {
-    links: page.flatMap((e) => ('link' in e && e.link ? [toSyncLink(e.link)] : [])),
-    collections: page.flatMap((e) =>
-      'collection' in e && e.collection ? [toSyncCollection(e.collection)] : [],
-    ),
-    cursor: page.at(-1)?.v ?? since,
-    hasMore: merged.length > SYNC_PULL_LIMIT,
+    links: page.flatMap((e) => (e.link ? [toSyncLink(e.link)] : [])),
+    collections: page.flatMap((e) => (e.collection ? [toSyncCollection(e.collection)] : [])),
+    next: last ? formatPullCursor(last.txid, last.version) : cursor,
+    hasMore: rows.length > SYNC_PULL_LIMIT,
     usage,
     suggestions,
   }
