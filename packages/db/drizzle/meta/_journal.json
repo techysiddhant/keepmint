@@ -92,6 +92,20 @@
       "when": 1795089136028,
       "tag": "0012_import_last_check",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795097651856,
+      "tag": "0013_sync_txid",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797884098210,
+      "tag": "0014_idle_tx_timeout",
+      "breakpoints": true
     }
   ]
 }

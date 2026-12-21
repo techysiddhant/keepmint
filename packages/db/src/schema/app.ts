@@ -36,6 +36,8 @@ import {
 } from './enums'
 
 const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' })
+/** A 64-bit transaction id; pg returns it as a decimal string. */
+const xid8 = customType<{ data: string }>({ dataType: () => 'xid8' })
 
 const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow()
 const userRef = () =>
@@ -47,6 +49,12 @@ const userRef = () =>
 export const syncVersionSeq = pgSequence('sync_version_seq')
 const serverVersion = () =>
   bigint({ mode: 'number' }).notNull().default(sql`nextval('sync_version_seq')`)
+/**
+ * The transaction that last wrote the row (set by the default and the touch trigger). A
+ * pull only returns rows whose transaction ended before its snapshot, so a write that
+ * commits late can't be skipped (see pullChanges).
+ */
+const syncTxid = () => xid8().notNull().default(sql`pg_current_xact_id()`)
 
 export const collections = pgTable(
   'collections',
@@ -59,6 +67,7 @@ export const collections = pgTable(
     pinned: boolean().notNull().default(false),
     aiCreated: boolean().notNull().default(false),
     serverVersion: serverVersion(),
+    syncTxid: syncTxid(),
     createdAt: createdAt(),
     updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp({ withTimezone: true }),
@@ -67,7 +76,7 @@ export const collections = pgTable(
     uniqueIndex('collections_user_name_live_idx')
       .on(t.userId, sql`lower(${t.name})`)
       .where(sql`${t.deletedAt} is null`),
-    index('collections_user_version_idx').on(t.userId, t.serverVersion),
+    index('collections_user_sync_idx').on(t.userId, t.syncTxid, t.serverVersion),
     // Target of the user-scoped foreign keys below, so rows can only point at their own user's collections.
     unique('collections_user_id_key').on(t.userId, t.id),
   ],
@@ -141,6 +150,7 @@ export const links = pgTable(
     savedAt: timestamp({ withTimezone: true }).notNull(),
     processedAt: timestamp({ withTimezone: true }),
     serverVersion: serverVersion(),
+    syncTxid: syncTxid(),
     createdAt: createdAt(),
     updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp({ withTimezone: true }),
@@ -149,7 +159,7 @@ export const links = pgTable(
     uniqueIndex('links_user_url_live_idx')
       .on(t.userId, t.urlHash)
       .where(sql`${t.deletedAt} is null`),
-    index('links_user_version_idx').on(t.userId, t.serverVersion),
+    index('links_user_sync_idx').on(t.userId, t.syncTxid, t.serverVersion),
     index('links_user_collection_idx')
       .on(t.userId, t.collectionId)
       .where(sql`${t.deletedAt} is null`),
