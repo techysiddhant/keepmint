@@ -1,6 +1,6 @@
 import 'server-only'
 import { LEGAL_VERSION } from '@keepmint/core'
-import { consentEvents } from '@keepmint/db'
+import { consentEvents, getAppSettings, signupPlacesUsed } from '@keepmint/db'
 import * as schema from '@keepmint/db/schema'
 import {
   approveEmailChangeEmail,
@@ -23,7 +23,7 @@ import { ac, roles } from './permissions'
  * Client IP for the consent record. Uses headers the host sets itself (Vercel overwrites
  * these), falling back to the first x-forwarded-for hop only when they're missing.
  */
-function clientIp(headers?: Headers | null) {
+export function clientIp(headers?: Headers | null) {
   return (
     headers?.get('x-vercel-forwarded-for')?.split(',')[0]?.trim() ||
     headers?.get('x-real-ip')?.trim() ||
@@ -50,7 +50,16 @@ function isTimeZone(value: unknown): value is string {
 const ADMIN_READ_ONLY = new Set(['/admin/get-user'])
 
 /** User columns the admin "update user" endpoint must not write (they have their own paths). */
-const ADMIN_LOCKED_FIELDS = ['termsVersion', 'termsAcceptedAt', 'deletedAt'] as const
+const ADMIN_LOCKED_FIELDS = [
+  'termsVersion',
+  'termsAcceptedAt',
+  'deletedAt',
+  // Approving goes through POST /api/admin (audited, emailed), never the admin plugin.
+  'approvalStatus',
+  'approvedAt',
+  'approvedBy',
+  'approvalEmailedAt',
+] as const
 
 /** Roles can be stored comma-separated ("admin,owner"), so check each part. */
 const hasOwnerRole = (value: unknown) =>
@@ -154,6 +163,55 @@ function createAuth() {
       sendOnSignUp: true,
       sendOnSignIn: true,
       autoSignInAfterVerification: true,
+      // Better Auth runs this only for a first verification (not when a signed-up user
+      // confirms a changed email). Verified after the 24-hour link ran out: their place
+      // stopped counting meanwhile, so check again. If the beta filled up since, they join
+      // the waitlist (no one goes past the limit by verifying late). An admin's approval
+      // (approvedBy set) is never undone: the admin let them in on purpose.
+      beforeEmailVerification: async (user) => {
+        const u = user as {
+          approvalStatus?: string
+          approvedBy?: string | null
+          role?: string
+          createdAt?: Date
+        }
+        if (
+          u.approvalStatus !== 'approved' ||
+          u.approvedBy ||
+          (u.role ?? 'user') !== 'user' ||
+          !(u.createdAt instanceof Date) ||
+          Date.now() - u.createdAt.getTime() <= 24 * 60 * 60 * 1000
+        ) {
+          return
+        }
+        const db = getDb()
+        const [{ signupLimit }, used] = await Promise.all([
+          getAppSettings(db),
+          signupPlacesUsed(db),
+        ])
+        // Not verified yet and past 24 hours, so `used` doesn't include this account.
+        if (used >= signupLimit) {
+          await db
+            .update(schema.user)
+            .set({ approvalStatus: 'waiting', approvedAt: null })
+            .where(eq(schema.user.id, user.id))
+        }
+      },
+      // Verified, but on the waitlist: no sign-in (it would be refused); show the waitlist
+      // page instead of an error. Runs after the email is marked verified.
+      // Read from the database, not the passed `user`: beforeEmailVerification may have just
+      // moved this account to the waitlist, which that object wouldn't show.
+      afterEmailVerification: async (user) => {
+        const [row] = await getDb()
+          .select({ approvalStatus: schema.user.approvalStatus })
+          .from(schema.user)
+          .where(eq(schema.user.id, user.id))
+        if (row?.approvalStatus === 'waiting') {
+          throw new APIError('FOUND', undefined, {
+            Location: `${env.BETTER_AUTH_URL}/verified?waitlist=1`,
+          })
+        }
+      },
       expiresIn: 24 * 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
         if (isClosed(user)) return
@@ -213,6 +271,10 @@ function createAuth() {
         termsAcceptedAt: { type: 'date', required: false, input: false },
         // Soft delete (see lib/account.ts). Never settable from the client.
         deletedAt: { type: 'date', required: false, input: false },
+        // Sign-up limit: set by the server at sign-up, changed only by an admin's approval.
+        approvalStatus: { type: 'string', required: false, input: false, defaultValue: 'approved' },
+        approvedAt: { type: 'date', required: false, input: false },
+        approvedBy: { type: 'string', required: false, input: false },
       },
     },
 
@@ -229,7 +291,24 @@ function createAuth() {
                 message: 'Please accept the Terms and Privacy Policy to continue.',
               })
             }
-            return { data: { ...user, termsAcceptedAt: new Date() } }
+            // Sign-up limit: the first N accounts (admins aside) get in; later ones wait for
+            // an admin to approve them. Two sign-ups in the same instant can both take the
+            // last place: fine for a soft beta limit.
+            const db = getDb()
+            const [{ signupLimit }, used] = await Promise.all([
+              getAppSettings(db),
+              signupPlacesUsed(db),
+            ])
+            const now = new Date()
+            const waiting = used >= signupLimit
+            return {
+              data: {
+                ...user,
+                termsAcceptedAt: now,
+                approvalStatus: waiting ? 'waiting' : 'approved',
+                approvedAt: waiting ? null : now,
+              },
+            }
           },
           after: async (user, ctx) => {
             if (!(user.termsAcceptedAt instanceof Date) || typeof user.termsVersion !== 'string') {
@@ -255,16 +334,26 @@ function createAuth() {
       },
       session: {
         create: {
-          // A closed (soft-deleted) account can't start a new session.
+          // A closed (soft-deleted) account can't start a new session, and nor can one on
+          // the waitlist (log in, sign-in after verifying, password reset: all go through here).
           before: async (session) => {
             const [row] = await getDb()
-              .select({ deletedAt: schema.user.deletedAt })
+              .select({
+                deletedAt: schema.user.deletedAt,
+                approvalStatus: schema.user.approvalStatus,
+              })
               .from(schema.user)
               .where(eq(schema.user.id, session.userId))
             if (row?.deletedAt) {
               throw new APIError('FORBIDDEN', {
                 code: 'ACCOUNT_DELETED',
                 message: 'This account has been closed.',
+              })
+            }
+            if (row?.approvalStatus === 'waiting') {
+              throw new APIError('FORBIDDEN', {
+                code: 'PENDING_APPROVAL',
+                message: 'Your account is waiting for approval.',
               })
             }
           },

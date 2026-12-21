@@ -3,11 +3,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { useEngine, useSyncStatus } from '@/components/library/use-library'
+import { useEngine, useLibraryUser, useSyncStatus } from '@/components/library/use-library'
 import { openPanel, usePanel } from '@/components/offline/panel-state'
 import type { ImportJobView, ImportState } from '@/lib/import'
 
-export const IMPORT_QUERY_KEY = ['import-state'] as const
+/** Per account, so another account on this device never sees this one's cached state. */
+const importQueryKey = (userId: string) => ['import-state', userId] as const
 
 /** Still saving links or waiting for AI results. */
 export const isImportRunning = (job: Pick<ImportJobView, 'status'> | null | undefined) =>
@@ -20,8 +21,9 @@ export const isImportRunning = (job: Pick<ImportJobView, 'status'> | null | unde
  */
 export function useImportState() {
   const { online } = useSyncStatus()
+  const userId = useLibraryUser()
   return useQuery({
-    queryKey: IMPORT_QUERY_KEY,
+    queryKey: importQueryKey(userId),
     queryFn: async (): Promise<ImportState> => {
       const res = await fetch('/api/import', { cache: 'no-store' })
       if (!res.ok) throw new Error(`import state ${res.status}`)
@@ -38,7 +40,8 @@ export function useImportState() {
 
 export function useRefreshImport() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: IMPORT_QUERY_KEY })
+  const userId = useLibraryUser()
+  return () => queryClient.invalidateQueries({ queryKey: importQueryKey(userId) })
 }
 
 /**

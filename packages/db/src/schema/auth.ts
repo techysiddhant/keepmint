@@ -10,7 +10,7 @@ import {
   text,
   timestamp,
 } from 'drizzle-orm/pg-core'
-import { importAccess, userRole } from './enums'
+import { approvalStatus, importAccess, userRole } from './enums'
 
 // Better Auth core tables (+ admin plugin fields). Property names must match
 // Better Auth's field names; columns become snake_case through `casing`.
@@ -35,6 +35,13 @@ export const user = pgTable('user', {
   aiEnabled: boolean().notNull().default(true),
   dailyAiLimit: integer(),
   dailyAiLimitUntil: timestamp({ withTimezone: true }),
+  /** `waiting`: signed up past the limit; can't log in until an admin approves. */
+  approvalStatus: approvalStatus().notNull().default('approved'),
+  approvedAt: timestamp({ withTimezone: true }),
+  /** The admin who approved a waiting account (null when it got in by itself). */
+  approvedBy: text(),
+  /** When the "You're in" email went out (null: not sent yet, or it failed). */
+  approvalEmailedAt: timestamp({ withTimezone: true }),
   importAccess: importAccess().notNull().default('none'),
   importAiAllowance: integer().notNull().default(0),
   importAiUsed: integer().notNull().default(0),

@@ -2,17 +2,27 @@
 
 import { CheckIcon, DownloadIcon, FileIcon, FileUpIcon, SparklesIcon } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { type DragEvent, useRef, useState } from 'react'
+import { type DragEvent, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useEngine, useLibrary } from '@/components/library/use-library'
 import { openPanel, usePanel } from '@/components/offline/panel-state'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
-import { type ParsedBookmarks, parseBookmarksHtml, sameLinkKey } from '@/lib/bookmarks'
+import {
+  type ParsedBookmark,
+  type ParsedBookmarks,
+  parseBookmarksHtml,
+  sameLinkKey,
+} from '@/lib/bookmarks'
 import type { ImportJobView, ImportState } from '@/lib/import'
 import { cn } from '@/lib/utils'
-import { type ImportBrowser, MAX_IMPORT_BYTES, MAX_IMPORT_LINKS } from '@/lib/validation/import'
+import {
+  type ImportBrowser,
+  MAX_IMPORT_BYTES,
+  MAX_IMPORT_LINKS,
+  MAX_IMPORT_REQUEST_BYTES,
+} from '@/lib/validation/import'
 import { useImportState, useRefreshImport } from './use-import'
 
 type Step = 'pick' | 'review' | 'progress' | 'done'
@@ -28,11 +38,12 @@ const STEPS: Step[] = ['pick', 'review', 'progress', 'done']
 const SOURCES: { key: ImportBrowser; label: string; sub: string; mono: string; bg: string }[] = [
   {
     key: 'chrome',
-    label: 'Chrome, Edge, Brave, Arc',
+    label: 'Chrome, Brave, Arc',
     sub: 'Chromium browsers',
     mono: 'C',
     bg: 'bg-yellow',
   },
+  { key: 'edge', label: 'Microsoft Edge', sub: 'Favorites', mono: 'E', bg: 'bg-mint' },
   { key: 'firefox', label: 'Firefox', sub: 'Mozilla', mono: 'F', bg: 'bg-pink' },
   { key: 'safari', label: 'Safari', sub: 'Mac', mono: 'S', bg: 'bg-sky' },
   {
@@ -50,15 +61,20 @@ const HOW: Record<ImportBrowser, string[]> = {
     'Click the ⋮ menu in the top right, then “Export bookmarks”',
     'Save the .html file and drop it below',
   ],
+  edge: [
+    'Click the ⋯ menu (Settings and more), then Favorites',
+    'In the Favorites panel, click ⋯ (More options), then “Export favorites”',
+    'Save the .html file and drop it below',
+  ],
   firefox: [
     'Press Ctrl+Shift+O (⌘+Shift+O on Mac) to open the Library',
     'Choose “Import and Backup”, then “Export Bookmarks to HTML…”',
     'Save the .html file and drop it below',
   ],
   safari: [
-    'In Safari, open the File menu',
-    'Choose “Export”, then “Bookmarks…”',
-    'Save the .html file and drop it below',
+    'In Safari, open the File menu and choose “Export” → “Bookmarks…”',
+    'Newer Safari has “Export Browsing Data to File…” instead: tick only Bookmarks. It saves a .zip; double-click it to unzip',
+    'Drop the bookmarks .html file below (not the .zip)',
   ],
   other: [
     'Look for “Export bookmarks” or “Export to HTML” in the app’s settings',
@@ -68,6 +84,54 @@ const HOW: Record<ImportBrowser, string[]> = {
 }
 
 type Picked = ParsedBookmarks & { fileName: string }
+
+const encoder = new TextEncoder()
+
+/**
+ * What this import sends. Links already in the library (or repeated in the file) are left
+ * out first, so importing the same file again brings in exactly the ones that didn't fit
+ * last time. Then at most MAX_IMPORT_LINKS links, with their folders, under the server's
+ * request size limit; `rest` is what has to wait for the next import of the same file.
+ */
+function planImport(picked: Picked, off: Set<string>, mine: Set<string>) {
+  const chosen = picked.links.filter((l) => !l.folder || !off.has(l.folder.toLowerCase()))
+  const seen = new Set<string>()
+  const candidates: ParsedBookmark[] = []
+  for (const l of chosen) {
+    const key = sameLinkKey(l.url)
+    if (mine.has(key) || seen.has(key)) continue
+    seen.add(key)
+    candidates.push(l)
+  }
+  const budget = MAX_IMPORT_REQUEST_BYTES - 20_000
+  const folders = new Map<string, { name: string; count: number; selected: boolean }>()
+  let bytes = 0
+  let n = 0
+  for (const l of candidates) {
+    const key = l.folder?.toLowerCase()
+    const newFolder = key && !folders.has(key)
+    // Each folder is sent once, with the first link that uses it.
+    const size =
+      encoder.encode(JSON.stringify(l)).length +
+      1 +
+      (newFolder ? encoder.encode(JSON.stringify(l.folder)).length + 40 : 0)
+    if (n >= MAX_IMPORT_LINKS || bytes + size > budget) break
+    bytes += size
+    n++
+    if (key) {
+      const f = folders.get(key) ?? { name: l.folder as string, count: 0, selected: true }
+      f.count++
+      folders.set(key, f)
+    }
+  }
+  return {
+    send: candidates.slice(0, n),
+    folders: [...folders.values()],
+    /** Already in Keepmint or repeated in the file: skipped. */
+    dupes: chosen.length - candidates.length,
+    rest: candidates.length - n,
+  }
+}
 
 /**
  * Import bookmarks, in four steps: choose the browser and the file (read here on the
@@ -105,11 +169,27 @@ function ImportFlow({ state }: { state: ImportState }) {
   const current: Step =
     step === 'progress' && shownJob && shownJob.status !== 'saving' ? 'done' : step
 
+  // Just started, but the import state hasn't caught up yet: keep asking (without starting
+  // it again) until the new import shows up; then the usual polling takes over.
+  useEffect(() => {
+    if (!startedId || shownJob) return
+    const t = setInterval(() => void refresh(), 3000)
+    return () => clearInterval(t)
+  }, [startedId, shownJob, refresh])
+
   const close = () => openPanel(null)
 
+  const { links } = useLibrary()
+  const mine = new Set(
+    Object.values(links)
+      .filter((l) => !l.deletedAt)
+      .map((l) => sameLinkKey(l.url)),
+  )
+  const plan = picked ? planImport(picked, off, mine) : null
+
   const start = async () => {
-    if (!picked) return
-    const chosen = picked.links.filter((l) => !l.folder || !off.has(l.folder.toLowerCase()))
+    if (!picked || !plan) return
+    const { send, folders, dupes } = plan
     setStarting(true)
     try {
       const res = await fetch('/api/import', {
@@ -119,21 +199,27 @@ function ImportFlow({ state }: { state: ImportState }) {
           fileName: picked.fileName.slice(0, 200),
           browser: source,
           foldersToCollections: keepFolders,
-          folders: picked.folders.map((f) => ({
-            name: f.name,
-            count: f.count,
-            selected: !off.has(f.name.toLowerCase()),
-          })),
-          links: chosen,
+          // Only the folders these links are in (a big file can have thousands).
+          folders,
+          links: send,
+          alreadySaved: dupes,
         }),
       })
       const json = (await res.json().catch(() => ({}))) as { jobId?: string; error?: string }
+      if (json.error === 'busy') {
+        // Another import is still saving its links: show that one's progress instead.
+        toast('An import is already running. Here’s its progress.')
+        setStartedId(null)
+        setStep('progress')
+        await refresh()
+        return
+      }
       if (!res.ok || !json.jobId) {
         toast.error(
           json.error === 'nothing_new'
             ? 'Everything in this file is already in Keepmint.'
-            : json.error === 'busy'
-              ? 'An import is already running. Wait for it to finish first.'
+            : res.status === 413 || json.error === 'too_large'
+              ? 'That’s too much to send in one go. Untick some folders and try again.'
               : 'Couldn’t start the import. Check your connection and try again.',
         )
         return
@@ -209,6 +295,7 @@ function ImportFlow({ state }: { state: ImportState }) {
               keepFolders={keepFolders}
               onKeepFolders={setKeepFolders}
               aiLeft={state.aiLeft}
+              plan={plan as ReturnType<typeof planImport>}
               onChange={() => setStep('pick')}
               starting={starting}
               onStart={() => void start()}
@@ -294,18 +381,22 @@ function PickStep({
         </span>
         <div role="radiogroup" aria-labelledby="imp-src" className="grid gap-2 tablet:grid-cols-2">
           {SOURCES.map((s) => (
-            // biome-ignore lint/a11y/useSemanticElements: option cards, as in the design
-            <button
+            // Native radios: one Tab stop, arrow keys move the choice, Space selects.
+            <label
               key={s.key}
-              type="button"
-              role="radio"
-              aria-checked={source === s.key}
-              onClick={() => onSource(s.key)}
               className={cn(
-                'flex items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left',
+                'flex cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-offset-3 has-[:focus-visible]:outline-primary',
                 source === s.key ? 'border-foreground bg-muted' : 'border-line hover:bg-muted',
               )}
             >
+              <input
+                type="radio"
+                name="imp-source"
+                value={s.key}
+                checked={source === s.key}
+                onChange={() => onSource(s.key)}
+                className="sr-only"
+              />
               <span
                 aria-hidden
                 className={cn(
@@ -319,7 +410,7 @@ function PickStep({
                 <strong className="text-sm">{s.label}</strong>
                 <span className="text-[13px] text-muted-foreground">{s.sub}</span>
               </span>
-            </button>
+            </label>
           ))}
         </div>
       </div>
@@ -374,7 +465,8 @@ function PickStep({
         </p>
       )}
       <p className="text-[13px] text-muted-foreground">
-        Your file is read on this device and never uploaded. Only the links are sent to Keepmint.
+        Your file is read on this device and never uploaded. Keepmint receives the links (with their
+        titles, folders and dates), the file’s name and the browser you picked.
       </p>
     </>
   )
@@ -387,6 +479,7 @@ function ReviewStep({
   keepFolders,
   onKeepFolders,
   aiLeft,
+  plan,
   onChange,
   starting,
   onStart,
@@ -397,27 +490,14 @@ function ReviewStep({
   keepFolders: boolean
   onKeepFolders: (on: boolean) => void
   aiLeft: number
+  plan: ReturnType<typeof planImport>
   onChange: () => void
   starting: boolean
   onStart: () => void
 }) {
-  const { links } = useLibrary()
-  const mine = new Set(
-    Object.values(links)
-      .filter((l) => !l.deletedAt)
-      .map((l) => sameLinkKey(l.url)),
-  )
-  const chosen = picked.links.filter((l) => !l.folder || !off.has(l.folder.toLowerCase()))
-  const seen = new Set<string>()
-  let dupes = 0
-  for (const l of chosen) {
-    const key = sameLinkKey(l.url)
-    if (mine.has(key) || seen.has(key)) dupes++
-    seen.add(key)
-  }
-  const fresh = chosen.length - dupes
+  const { send: chosen, rest, dupes } = plan
+  const fresh = chosen.length
   const loose = picked.links.filter((l) => !l.folder).length
-  const tooMany = chosen.length > MAX_IMPORT_LINKS
   const fmt = (v: number) => v.toLocaleString()
 
   return (
@@ -502,10 +582,11 @@ function ReviewStep({
         </span>
       </div>
 
-      {tooMany && (
-        <p role="alert" className="text-sm font-semibold text-err-ink">
-          That’s more than {fmt(MAX_IMPORT_LINKS)} links. Untick some folders, or import the rest
-          afterwards.
+      {rest > 0 && (
+        <p role="status" className="rounded-xl border-2 border-border px-3.5 py-3 text-sm">
+          <strong>More than one import can take.</strong> The first {fmt(chosen.length)} links come
+          in now. When this import has finished, import the same file again to bring in the other{' '}
+          {fmt(rest)}: links already in Keepmint are skipped.
         </p>
       )}
 
@@ -517,7 +598,7 @@ function ReviewStep({
           <Button variant="outline" onClick={onChange} disabled={starting}>
             Back
           </Button>
-          <Button onClick={onStart} disabled={starting || tooMany || fresh <= 0}>
+          <Button onClick={onStart} disabled={starting || fresh <= 0}>
             {starting ? 'Starting…' : `Import ${fmt(fresh)} links`}
           </Button>
         </div>
@@ -612,7 +693,7 @@ function DoneStep({
         <strong className="font-display text-2xl font-extrabold tracking-tight">
           {fmt(job.saved)} links imported
         </strong>
-        <span>They’re all in your library and saved for offline.</span>
+        <span>They’re all in your library.</span>
       </div>
       <div className="grid grid-cols-2 gap-2 tablet:grid-cols-4">
         {stats.map((s) => (

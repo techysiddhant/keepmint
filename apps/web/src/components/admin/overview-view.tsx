@@ -130,8 +130,9 @@ export function OverviewView({ data }: { data: Overview }) {
               {shown ? dayLabel(shown.day, true) : 'today'}
             </span>
           </div>
+          {/* biome-ignore lint/a11y/useSemanticElements: a chart's bars, not a form (no fieldset) */}
           <div
-            role="img"
+            role="group"
             aria-label={`AI sorts per day, last ${data.range} days, ${fmt(total)} in all.`}
             className="flex h-40 items-end gap-1"
             onMouseLeave={() => setPicked(null)}
@@ -239,12 +240,12 @@ export function OverviewView({ data }: { data: Overview }) {
                 ? `Avg ${(health.avgMs / 1000).toFixed(1)} s per link`
                 : 'No links processed today',
               health.queue
-                ? `${fmt(health.queue.waiting)} waiting in the queue`
-                : 'Queue not reachable',
+                ? `${fmt(health.queue.waiting)} waiting to be read`
+                : 'Couldn’t count the waiting links',
             ].join(' · ')}
             sub={
               health.queue?.failed
-                ? `${fmt(health.queue.failed)} failed jobs kept for review`
+                ? `${fmt(health.queue.failed)} stuck for 10+ minutes (re-queued daily, or users can tap Retry)`
                 : undefined
             }
             status={!health.queue ? 'Check' : health.queue.waiting > 50 ? 'Watch' : 'Healthy'}

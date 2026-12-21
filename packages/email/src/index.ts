@@ -136,3 +136,21 @@ export function importDeniedEmail(p: { appUrl: string; name: string; note: strin
     }),
   )
 }
+
+/** An admin let a waiting account in (sent to many at once, so no name). */
+export function signupApprovedEmail(p: { appUrl: string }) {
+  return build(
+    'You’re in: your Keepmint account is ready',
+    ActionEmail({
+      appUrl: p.appUrl,
+      preview: 'Your spot in the Keepmint beta is open. Log in to start saving.',
+      heading: 'You’re in',
+      greeting: 'Hi there,',
+      body: 'Thanks for waiting. Your Keepmint account is approved: log in with the email and password you signed up with, and start saving links. AI reads, summarises and sorts each one, and your library works offline.',
+      cta: 'Log in to Keepmint',
+      url: `${p.appUrl}/login`,
+      expiry: 'Forgot your password? Use “Forgot password” on the log-in page.',
+      ignore: 'Didn’t sign up for Keepmint? You can ignore this email.',
+    }),
+  )
+}

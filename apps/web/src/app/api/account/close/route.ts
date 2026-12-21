@@ -1,3 +1,4 @@
+import { APIError } from 'better-auth/api'
 import { headers } from 'next/headers'
 import { softDeleteUser } from '@/lib/account'
 import { getAuth } from '@/lib/auth'
@@ -26,10 +27,22 @@ export async function POST(request: Request) {
   // laptop, a stolen cookie) can't close the account.
   const auth = getAuth()
   const requestHeaders = await headers()
-  const verified = await auth.api
-    .verifyPassword({ body: { password: body.password }, headers: requestHeaders })
-    .then((r) => r.status === true)
-    .catch(() => false)
+  let verified: boolean
+  try {
+    const r = await auth.api.verifyPassword({
+      body: { password: body.password },
+      headers: requestHeaders,
+    })
+    verified = r.status === true
+  } catch (err) {
+    // Only a wrong password (or no password on the account) is the user's mistake; anything
+    // else (database, auth service) is ours, and must not read as "wrong password".
+    if (!(err instanceof APIError) || (err.statusCode !== 400 && err.statusCode !== 401)) {
+      console.error('[account/close] password check failed', (err as Error)?.name)
+      return Response.json({ error: 'unavailable' }, { status: 503 })
+    }
+    verified = false
+  }
   if (!verified) return Response.json({ error: 'password' }, { status: 400 })
 
   // Ends this session and clears its cookie; softDeleteUser then ends every other one.

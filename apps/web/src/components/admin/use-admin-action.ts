@@ -19,6 +19,9 @@ export type AdminAction =
   | { action: 'suspend'; userId: string; suspended: boolean; reason?: string | null }
   | { action: 'kill_switch'; on: boolean; reason?: string | null }
   | { action: 'import_approve'; requestId: string; aiSorts: number }
+  | { action: 'signup_approve'; userIds: string[] }
+  | { action: 'signup_resend'; userIds: string[] }
+  | { action: 'signup_limit'; limit: number }
   | { action: 'import_deny'; requestId: string; note: string | null }
 
 /**
@@ -50,9 +53,9 @@ export function useAdminAction() {
       toast.success(done, {
         // A bulk change leaves owner and closed accounts alone: say how many.
         description: json.skipped
-          ? `${json.skipped} ${json.skipped === 1 ? 'account was' : 'accounts were'} skipped (owner or closed).`
+          ? `${json.skipped} skipped: nothing to change for them (already done, an owner, or a closed account).`
           : json.emailed === false
-            ? 'Saved, but the email to them didn’t send. They’ll still see it in the app.'
+            ? 'Saved, but an email didn’t send. They can still log in.'
             : undefined,
       })
       router.refresh()

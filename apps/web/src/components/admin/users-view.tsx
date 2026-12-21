@@ -17,6 +17,7 @@ const FILTERS: { key: UserFilter; label: string }[] = [
   { key: 'today', label: 'Active today' },
   { key: 'hit', label: 'Hit limit' },
   { key: 'idle', label: 'Inactive 7d+' },
+  { key: 'waiting', label: 'Waiting' },
   { key: 'suspended', label: 'Suspended' },
   { key: 'closed', label: 'Closed' },
 ]

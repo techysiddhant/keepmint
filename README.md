@@ -12,7 +12,7 @@
 
 - **Offline-first PWA** — the app reads from a local IndexedDB database; saves made offline queue up in an outbox and sync when the device reconnects.
 - **AI that stays cheap** — one structured Claude Haiku call per link, input trimmed to ~1,200 tokens, a shared summary cache across users, and a hard per-user daily cap. Target: ~$0.00025 per link.
-- **Background worker** — page fetching, cleaning and AI run in a Postgres-backed job queue, so saving is instant and retries are automatic.
+- **Background jobs** — page fetching, cleaning and AI run as jobs pushed by Upstash QStash to the app itself, so saving is instant, retries are automatic and nothing polls the database when nobody's using it.
 - **Admin controls** — per-user AI on/off, custom limits, a global kill switch and an insert-only audit log.
 
 ## Stack
@@ -23,7 +23,7 @@
 | Offline         | Dexie (IndexedDB), Serwist (service worker), MiniSearch   |
 | Auth            | Better Auth                                               |
 | Database        | Postgres (Neon) + Drizzle ORM                             |
-| Jobs            | pg-boss on a Node worker (Railway)                        |
+| Jobs            | Upstash QStash → Next.js job routes (Vercel), Vercel Cron |
 | AI              | Anthropic Claude Haiku                                    |
 | Storage / email | Cloudflare R2, Resend                                     |
 | Tooling         | pnpm workspaces, Turborepo, Biome, GitHub Actions, Sentry |
@@ -34,7 +34,7 @@
 Browser / PWA (Dexie + outbox) ──sync──▶ Next.js API (Vercel) ──▶ Postgres (Neon)
                                                                    │ jobs
                                                                    ▼
-                                        Worker (Railway): fetch → clean → Claude → save
+                         QStash → /api/jobs/process-link: fetch → clean → Claude → save
                                                                    │
                                                           Cloudflare R2 (page copies)
 ```
@@ -43,7 +43,6 @@ Browser / PWA (Dexie + outbox) ──sync──▶ Next.js API (Vercel) ──�
 
 ```
 apps/web        Next.js — landing, auth, app, admin, API
-apps/worker     Node worker — background jobs
 packages/core   shared types, constants, URL helpers, AI output schema
 packages/db     Drizzle schema, migrations, seed
 packages/email  React Email templates
@@ -61,7 +60,7 @@ pnpm install
 cp .env.example .env   # fill in DATABASE_URL at least
 pnpm db:migrate
 pnpm db:seed           # local DB only; add --allow-remote for a Neon dev branch
-pnpm dev               # web on :3000 + worker
+pnpm dev               # web on :3000 (without QSTASH_TOKEN, jobs run in-process)
 ```
 
 ## License

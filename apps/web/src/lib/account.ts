@@ -1,6 +1,6 @@
 import 'server-only'
-import { session, user } from '@keepmint/db'
-import { and, eq, isNull } from 'drizzle-orm'
+import { getAppSettings, session, signupPlacesUsed, user } from '@keepmint/db'
+import { and, eq, isNotNull, isNull } from 'drizzle-orm'
 import { getDb } from './db'
 
 /**
@@ -22,12 +22,35 @@ export async function softDeleteUser(userId: string) {
   })
 }
 
-/** Reopens a soft-deleted account (admin only, or on the user's request). */
+/**
+ * Reopens a soft-deleted account (admin only, or on the user's request). If every sign-up
+ * place is taken, it comes back on the waitlist instead of going past the limit (an admin
+ * approves it from Admin → Sign-ups). Returns whether it was reopened and if it's waiting.
+ */
 export async function restoreUser(userId: string) {
-  const [reopened] = await getDb()
-    .update(user)
-    .set({ deletedAt: null, updatedAt: new Date() })
+  const db = getDb()
+  const [target] = await db
+    .select({ role: user.role, status: user.approvalStatus, deletedAt: user.deletedAt })
+    .from(user)
     .where(eq(user.id, userId))
+  if (!target?.deletedAt) return { restored: false, waiting: false }
+  const [{ signupLimit }, used] = await Promise.all([getAppSettings(db), signupPlacesUsed(db)])
+  // Admins don't take a place; an account that was already waiting stays waiting.
+  const waiting = target.status === 'waiting' || (target.role === 'user' && used >= signupLimit)
+  const [reopened] = await db
+    .update(user)
+    .set({
+      deletedAt: null,
+      updatedAt: new Date(),
+      ...(waiting
+        ? { approvalStatus: 'waiting' as const, approvedAt: null, approvedBy: null }
+        : {}),
+    })
+    // Only if it's still the same closed account (two restores at once: one wins).
+    .where(
+      and(eq(user.id, userId), isNotNull(user.deletedAt), eq(user.deletedAt, target.deletedAt)),
+    )
     .returning({ id: user.id })
-  return Boolean(reopened)
+  if (!reopened) return { restored: false, waiting: false }
+  return { restored: true, waiting }
 }

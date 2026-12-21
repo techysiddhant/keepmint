@@ -1,9 +1,7 @@
 import 'server-only'
-import { QUEUES } from '@keepmint/core'
-import { getAppSettings } from '@keepmint/db'
+import { getAppSettings, signupPlacesUsed } from '@keepmint/db'
 import { type SQL, sql } from 'drizzle-orm'
 import { getDb } from '../db'
-import { getBoss } from '../queue'
 
 /*
  * Read-only queries behind the admin screens. Per-user rollups are plain SQL: "today" is
@@ -33,6 +31,8 @@ export type AdminUserRow = {
   banned: boolean
   banReason: string | null
   closed: boolean
+  /** Signed up past the limit and not approved yet (can't log in). */
+  waiting: boolean
   /** Active since midnight in the admin's time zone. */
   activeToday: boolean
   /** The user's own time zone (their "today", and when a dated custom limit ends). */
@@ -46,6 +46,7 @@ const TIMESTAMP_KEYS = new Set([
   'customUntil',
   'requestedAt',
   'decidedAt',
+  'approvedAt',
 ])
 
 /** A timestamp from a raw query (a Date or Postgres' text form) as ISO 8601 in UTC. */
@@ -96,6 +97,7 @@ async function adminUsers(adminTz: string, id?: string): Promise<AdminUserRow[]>
         then u.daily_ai_limit_until end as "customUntil",
       u.ai_enabled as "aiEnabled", u.banned, u.ban_reason as "banReason",
       (u.deleted_at is not null) as closed,
+      (u.approval_status = 'waiting') as waiting,
       coalesce(u.last_active_at >= ${startOfToday(adminTz)}, false) as "activeToday"
     from "user" u
     left join lc on lc.user_id = u.id
@@ -109,7 +111,15 @@ const isOwner = (role: string) => role.split(',').some((r) => r.trim() === 'owne
 
 // ── Users ─────────────────────────────────────────────────────────────────
 
-export const USER_FILTERS = ['all', 'today', 'hit', 'idle', 'suspended', 'closed'] as const
+export const USER_FILTERS = [
+  'all',
+  'today',
+  'hit',
+  'idle',
+  'waiting',
+  'suspended',
+  'closed',
+] as const
 export type UserFilter = (typeof USER_FILTERS)[number]
 export const USER_SORTS = ['ai', 'links', 'new', 'name'] as const
 export type UserSort = (typeof USER_SORTS)[number]
@@ -124,6 +134,8 @@ function userFilter(f: UserFilter, now: number) {
         return !u.closed && u.limit > 0 && u.used >= u.limit
       case 'idle':
         return !u.closed && (!u.lastActiveAt || now - Date.parse(u.lastActiveAt) >= 7 * DAY_MS)
+      case 'waiting':
+        return u.waiting && !u.closed
       case 'suspended':
         return u.banned && !u.closed
       case 'closed':
@@ -167,7 +179,9 @@ export async function listUsers(opts: {
   const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE))
   const page = Math.min(Math.max(0, opts.page), pages - 1)
   return {
-    total: all.filter((u) => !u.closed).length,
+    // People who are in (open accounts, not on the waitlist), and those waiting.
+    total: all.filter((u) => !u.closed && !u.waiting).length,
+    waiting: all.filter((u) => !u.closed && u.waiting).length,
     counts,
     matching: list.length,
     page,
@@ -248,8 +262,14 @@ export type OverviewRange = 7 | 30
  * daylight-saving day can't skip or repeat a date.
  */
 function dayIn(tz: string, daysAgo: number) {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date())
-  const d = new Date(`${today}T00:00:00Z`)
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+  const d = new Date(`${part('year')}-${part('month')}-${part('day')}T00:00:00Z`)
   d.setUTCDate(d.getUTCDate() - daysAgo)
   return d.toISOString().slice(0, 10)
 }
@@ -318,10 +338,21 @@ export async function getOverview(range: OverviewRange, adminTz: string) {
     ;(bands[i] as { n: number }).n++
   }
 
+  // Links waiting to be read (imports not counted: they wait their turn on purpose), and
+  // links that have been waiting or reading for 10+ minutes (the daily sweep re-queues them).
   let queue: { waiting: number; running: number; failed: number } | null = null
   try {
-    const q = await (await getBoss()).getQueue(QUEUES.processLink)
-    if (q) queue = { waiting: q.queuedCount, running: q.activeCount, failed: q.failedCount }
+    const [q] = await rows<{ waiting: number; running: number; stuck: number }>(sql`
+      select
+        (count(*) filter (where status = 'queued' and source <> 'import'))::int as waiting,
+        (count(*) filter (where status = 'processing' and not exists (
+          select 1 from import_batch_items i where i.link_id = links.id and i.done_at is null
+        )))::int as running,
+        (count(*) filter (where source <> 'import'
+          and updated_at < now() - interval '10 minutes'))::int as stuck
+      from links
+      where deleted_at is null and status in ('queued', 'processing')`)
+    if (q) queue = { waiting: q.waiting, running: q.running, failed: q.stuck }
   } catch {
     queue = null
   }
@@ -368,6 +399,7 @@ export const AUDIT_CATEGORIES = [
   'ai',
   'status',
   'import',
+  'signup',
   'system',
 ] as const
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number]
@@ -378,6 +410,7 @@ const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all'>, string[]> = {
   ai: ['ai_off', 'ai_on'],
   status: ['suspend', 'reactivate'],
   import: ['import_approve', 'import_deny'],
+  signup: ['signup_approve', 'signup_limit'],
   system: ['kill_switch_on', 'kill_switch_off'],
 }
 
@@ -500,6 +533,48 @@ export async function pendingImportCount() {
   const [row] = await rows<{ n: number }>(
     sql`select count(*)::int as n from import_requests r join "user" u on u.id = r.user_id
       where r.status = 'pending' and u.deleted_at is null`,
+  )
+  return row?.n ?? 0
+}
+
+/** Approved by an admin, but the "You're in" email never went out. */
+export type UnemailedRow = { id: string; name: string; email: string; approvedAt: string }
+
+export type WaitingRow = {
+  id: string
+  name: string
+  email: string
+  createdAt: string
+  emailVerified: boolean
+}
+
+/** The sign-up limit, places used, and everyone waiting for approval (oldest first). */
+export async function signupOverview() {
+  const db = getDb()
+  const [settings, used, waiting, unemailed] = await Promise.all([
+    getAppSettings(db),
+    signupPlacesUsed(db),
+    rows<WaitingRow>(sql`
+      select u.id, u.name, u.email, u.created_at as "createdAt", u.email_verified as "emailVerified"
+      from "user" u
+      where u.approval_status = 'waiting' and u.deleted_at is null
+      order by u.created_at
+      limit 1000`),
+    rows<UnemailedRow>(sql`
+      select u.id, u.name, u.email, u.approved_at as "approvedAt"
+      from "user" u
+      where u.approval_status = 'approved' and u.approved_by is not null
+        and u.approval_emailed_at is null and u.deleted_at is null
+      order by u.approved_at
+      limit 100`),
+  ])
+  return { limit: settings.signupLimit, used, waiting, unemailed }
+}
+
+/** Accounts waiting for approval, for the sidebar badge. */
+export async function waitingSignupCount() {
+  const [row] = await rows<{ n: number }>(
+    sql`select count(*)::int as n from "user" where approval_status = 'waiting' and deleted_at is null`,
   )
   return row?.n ?? 0
 }

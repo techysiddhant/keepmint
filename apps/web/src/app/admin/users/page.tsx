@@ -43,7 +43,7 @@ export default async function AdminUsersPage({
     <>
       <AdminHeading
         title="Users"
-        sub={`${data.total.toLocaleString()} beta ${data.total === 1 ? 'user' : 'users'}`}
+        sub={`${data.total.toLocaleString()} beta ${data.total === 1 ? 'user' : 'users'}${data.waiting ? ` · ${data.waiting.toLocaleString()} on the waitlist` : ''}`}
       />
       <UsersView
         data={data}

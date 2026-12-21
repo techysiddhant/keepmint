@@ -4,10 +4,15 @@ import { z } from 'zod'
 export const MAX_IMPORT_LINKS = 10_000
 /** Longest web address an imported bookmark may have (longer ones are left out). */
 export const MAX_IMPORT_URL_LENGTH = 4000
+/**
+ * Largest import request. Vercel refuses request bodies over 4.5 MB, so the dialog sends at
+ * most this much at a time (the rest by importing the same file again).
+ */
+export const MAX_IMPORT_REQUEST_BYTES = 4_000_000
 /** Largest bookmarks file the dialog accepts. */
 export const MAX_IMPORT_BYTES = 20 * 1024 * 1024
 
-export const IMPORT_BROWSERS = ['chrome', 'firefox', 'safari', 'other'] as const
+export const IMPORT_BROWSERS = ['chrome', 'edge', 'firefox', 'safari', 'other'] as const
 export type ImportBrowser = (typeof IMPORT_BROWSERS)[number]
 
 export const importRequestSchema = z.object({
@@ -27,7 +32,8 @@ export const importStartSchema = z.object({
         selected: z.boolean(),
       }),
     )
-    .max(2000),
+    // Only the folders the links sent are in: at most one per link.
+    .max(MAX_IMPORT_LINKS),
   links: z
     .array(
       z.object({
@@ -40,5 +46,7 @@ export const importStartSchema = z.object({
     )
     .min(1)
     .max(MAX_IMPORT_LINKS),
+  /** Links the dialog left out because they're already in the library (for the summary). */
+  alreadySaved: z.number().int().min(0).max(1_000_000).default(0),
 })
 export type ImportStart = z.infer<typeof importStartSchema>
