@@ -45,5 +45,25 @@ export const resetPasswordSchema = z
   })
   .refine((v) => v.password === v.confirm, { path: ['confirm'], message: 'These don’t match yet.' })
 
+/** Settings → Profile. */
+export const profileSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, { message: 'Enter your name.', abort: true })
+    .min(2, 'Enter at least 2 characters.')
+    .max(60, 'Keep it under 60 characters.'),
+  email: emailField,
+})
+
+/** Settings → Account → Change password. */
+export const changePasswordSchema = z
+  .object({
+    current: z.string().min(1, 'Enter your current password.'),
+    next: newPassword('Enter a new password.'),
+    confirm: z.string().min(1, 'Type the new password again.'),
+  })
+  .refine((v) => v.next === v.confirm, { path: ['confirm'], message: 'Passwords don’t match.' })
+
 export type LoginValues = z.infer<typeof loginSchema>
 export type SignupValues = z.infer<typeof signupSchema>

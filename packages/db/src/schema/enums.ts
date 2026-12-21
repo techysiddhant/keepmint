@@ -2,6 +2,8 @@ import { AI_SKIP_REASONS, LINK_STATUSES, LINK_TYPES } from '@keepmint/core'
 import { pgEnum } from 'drizzle-orm/pg-core'
 
 export const userRole = pgEnum('user_role', ['user', 'admin', 'owner'])
+/** Past the sign-up limit, new accounts wait for an admin to approve them. */
+export const approvalStatus = pgEnum('approval_status', ['approved', 'waiting'])
 export const importAccess = pgEnum('import_access', ['none', 'requested', 'approved', 'denied'])
 export const linkType = pgEnum('link_type', LINK_TYPES)
 export const linkStatus = pgEnum('link_status', LINK_STATUSES)

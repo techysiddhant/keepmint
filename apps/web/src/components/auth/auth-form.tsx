@@ -37,11 +37,32 @@ function ModeTabs({ mode }: { mode: Mode }) {
   )
 }
 
-export function AuthForm({ mode, next = '/app' }: { mode: Mode; next?: string }) {
+export function AuthForm({
+  mode,
+  next = '/app',
+  closed = false,
+  full = false,
+}: {
+  mode: Mode
+  next?: string
+  /** Just closed their account from Settings. */
+  closed?: boolean
+  /** Every place is taken: new accounts join the waitlist. */
+  full?: boolean
+}) {
   return (
     <>
+      {closed && (
+        <p
+          role="status"
+          className="rounded-[14px] border-2 border-border bg-mint p-3.5 text-sm font-semibold text-sticker-ink"
+        >
+          Your account is closed and you’re signed out everywhere. Changed your mind? Email
+          hello@keepmint.store.
+        </p>
+      )}
       <ModeTabs mode={mode} />
-      {mode === 'login' ? <LoginForm next={next} /> : <SignupForm />}
+      {mode === 'login' ? <LoginForm next={next} /> : <SignupForm full={full} />}
     </>
   )
 }
@@ -148,7 +169,7 @@ function LoginForm({ next }: { next: string }) {
   )
 }
 
-function SignupForm() {
+function SignupForm({ full }: { full: boolean }) {
   const router = useRouter()
   const [formError, setFormError] = useState('')
   const form = useForm({
@@ -158,7 +179,7 @@ function SignupForm() {
     onSubmit: async ({ value }) => {
       setFormError('')
       const email = value.email.trim()
-      const { error } = await authClient.signUp.email({
+      const { data, error } = await authClient.signUp.email({
         name: value.name.trim(),
         email,
         password: value.password,
@@ -168,14 +189,19 @@ function SignupForm() {
         callbackURL: '/verified',
       })
       if (error) return setFormError(authErrorMessage(error))
-      router.push(`/verify-email?email=${encodeURIComponent(email)}`)
+      // Past the limit the account waits for approval; the next page says so.
+      const waiting =
+        (data?.user as { approvalStatus?: string } | undefined)?.approvalStatus === 'waiting'
+      router.push(`/verify-email?email=${encodeURIComponent(email)}${waiting ? '&waitlist=1' : ''}`)
     },
   })
 
   return (
     <AuthCard>
       <AuthHeading title="Create your Keepmint">
-        The beta is open. It takes under a minute.
+        {full
+          ? 'The beta is full right now. Sign up and you’ll join the waitlist: we’ll email you as soon as your account is approved.'
+          : 'The beta is open. It takes under a minute.'}
       </AuthHeading>
       {formError && <FormAlert>{formError}</FormAlert>}
       <form

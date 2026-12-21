@@ -6,8 +6,8 @@ export const metadata: Metadata = { title: 'Verify your email' }
 export default async function VerifyEmailPage({
   searchParams,
 }: {
-  searchParams: Promise<{ email?: string }>
+  searchParams: Promise<{ email?: string; waitlist?: string }>
 }) {
-  const { email } = await searchParams
-  return <VerifyPending email={email ?? ''} />
+  const { email, waitlist } = await searchParams
+  return <VerifyPending email={email ?? ''} waitlist={waitlist === '1'} />
 }

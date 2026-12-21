@@ -5,7 +5,7 @@ import { ClockIcon, RotateCwIcon, SparklesIcon, TriangleAlertIcon } from 'lucide
 import Link from 'next/link'
 import { useState } from 'react'
 import { isReading, needsRetry, STUCK_REASON, timeAgo } from '@/components/library/link-display'
-import { useLibrary } from '@/components/library/use-library'
+import { useLibrary, useSyncStatus } from '@/components/library/use-library'
 import { Button } from '@/components/ui/button'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
@@ -48,6 +48,7 @@ function Dashboard({
   links: SyncLink[]
 }) {
   const { usage, collections, retryLink } = useLibrary()
+  const { online } = useSyncStatus()
   const [reviewing, setReviewing] = useState(false)
   const now = useNow()
   const age = (l: SyncLink) => now - new Date(l.savedAt).getTime()
@@ -70,6 +71,8 @@ function Dashboard({
   const sparkMax = Math.max(1, ...spark)
   const readLater = links.filter((l) => l.readLater).length
   const waiting = links.filter((l) => isReading(l, now))
+  // Saved on this device, not yet on the server (offline saves).
+  const unsynced = waiting.filter((l) => l.pendingSync).length
   const failed = links.filter((l) => needsRetry(l, now))
   const review = links.filter((l) => l.status === 'needs_review').length
   const collectionCount = Object.keys(collections).length
@@ -135,7 +138,11 @@ function Dashboard({
           className={waiting.length ? 'bg-yellow text-sticker-ink' : undefined}
         >
           <span className="text-[13px] font-semibold">
-            {waiting.length ? 'Summaries take a few seconds' : 'Nothing waiting'}
+            {unsynced
+              ? `${unsynced} waiting to sync`
+              : waiting.length
+                ? 'Summaries take a few seconds'
+                : 'Nothing waiting'}
           </span>
         </Stat>
         <Stat
@@ -194,7 +201,13 @@ function Dashboard({
                       {l.failReason ?? STUCK_REASON}
                     </span>
                   </div>
-                  <Button size="sm" className="self-start" onClick={() => void retryLink(l.id)}>
+                  <Button
+                    size="sm"
+                    className="self-start"
+                    disabled={!online}
+                    title={online ? undefined : 'Retrying needs a connection'}
+                    onClick={() => void retryLink(l.id)}
+                  >
                     <RotateCwIcon aria-hidden />
                     Retry
                   </Button>

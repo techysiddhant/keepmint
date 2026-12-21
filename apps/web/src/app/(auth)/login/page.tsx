@@ -20,9 +20,9 @@ function safeNext(next?: string) {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>
+  searchParams: Promise<{ next?: string; closed?: string }>
 }) {
-  const { next } = await searchParams
+  const { next, closed } = await searchParams
   await redirectIfSignedIn(safeNext(next))
-  return <AuthForm mode="login" next={safeNext(next)} />
+  return <AuthForm mode="login" next={safeNext(next)} closed={closed === '1'} />
 }

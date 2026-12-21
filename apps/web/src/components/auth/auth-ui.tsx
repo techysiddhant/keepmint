@@ -114,6 +114,8 @@ export function authErrorMessage(error: { status?: number; code?: string; messag
       return 'An account with this email already exists. Log in instead.'
     case 'ACCOUNT_DELETED':
       return 'This account has been closed. Contact hello@keepmint.store if you’d like it back.'
+    case 'PENDING_APPROVAL':
+      return 'You’re on the waitlist. Your account is waiting for approval, and we’ll email you as soon as you’re in.'
     case 'TERMS_NOT_ACCEPTED':
       return 'Please accept the Terms and Privacy Policy to continue.'
     case 'PASSWORD_TOO_SHORT':

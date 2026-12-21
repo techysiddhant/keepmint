@@ -1,6 +1,5 @@
 'use client'
 
-import { useQueryClient } from '@tanstack/react-query'
 import {
   BookmarkIcon,
   FolderIcon,
@@ -11,15 +10,22 @@ import {
   SettingsIcon,
 } from 'lucide-react'
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { type ReactNode, useEffect } from 'react'
+import { ConsentDialog } from '@/components/consent-dialog'
+import { ImportDialog } from '@/components/import/import-dialog'
+import { ImportWatcher } from '@/components/import/use-import'
 import { useAddLink } from '@/components/library/add-link'
 import { SearchBox } from '@/components/library/search-box'
+import { LogOutDialog, useLogOut } from '@/components/log-out'
 import { LogoMark } from '@/components/logo'
+import { InstallDialog } from '@/components/offline/install-dialog'
+import { OfflineBanner, SyncPanel, SyncPill } from '@/components/offline/sync-panel'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
+import { warmAppPages } from '@/lib/offline'
 import { cn } from '@/lib/utils'
 
 export type ShellUser = { name: string; email: string; role: string; timezone: string }
@@ -37,11 +43,19 @@ function useIsActive() {
 }
 
 /** Desktop sidebar (≥1101px), tablet icon rail (601–1100px), phone top bar + bottom tabs. */
-export function AppShell({ user, children }: { user: ShellUser; children: ReactNode }) {
+export function AppShell({
+  user,
+  needsConsent = false,
+  children,
+}: {
+  user: ShellUser
+  /** Agreed to an older version of the Terms and Privacy Policy. */
+  needsConsent?: boolean
+  children: ReactNode
+}) {
   const isActive = useIsActive()
-  const router = useRouter()
   const { open: openAddLink } = useAddLink()
-  const queryClient = useQueryClient()
+  const { askLogOut } = useLogOut()
 
   // Keep "today" (the daily AI limit) in the time zone the user is actually in.
   useEffect(() => {
@@ -49,13 +63,10 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
     if (tz && tz !== user.timezone) void authClient.updateUser({ timezone: tz })
   }, [user.timezone])
 
-  async function logOut() {
-    await authClient.signOut()
-    // Drop every cached query (the library included) so nothing outlives the session.
-    queryClient.clear()
-    router.replace('/login')
-    router.refresh()
-  }
+  // Keep a copy of every app screen, so each opens offline even if never visited.
+  useEffect(() => {
+    void warmAppPages()
+  }, [])
 
   return (
     <div className="flex min-h-dvh flex-col tablet:flex-row">
@@ -115,7 +126,7 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <Button variant="ghost" size="icon" aria-label="Log out" onClick={logOut} />
+                  <Button variant="ghost" size="icon" aria-label="Log out" onClick={askLogOut} />
                 }
               >
                 <LogOutIcon aria-hidden />
@@ -180,11 +191,13 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
           </Link>
           <SearchBox className="order-last w-full tablet:order-none tablet:w-auto tablet:max-w-160 tablet:flex-1" />
           <div className="hidden flex-1 tablet:block" />
+          <SyncPill />
           <ThemeToggle />
           <Link href="/app/settings" aria-label="Settings and profile" className="tablet:hidden">
             <Avatar name={user.name} />
           </Link>
         </header>
+        <OfflineBanner />
 
         <main className="flex-1 px-4 py-6 pb-28 tablet:px-8 tablet:py-8 tablet:pb-8">
           {children}
@@ -211,6 +224,13 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
           ))}
         </nav>
       </div>
+
+      <SyncPanel />
+      <InstallDialog />
+      <ImportDialog />
+      <ImportWatcher />
+      <ConsentDialog needed={needsConsent} />
+      <LogOutDialog />
     </div>
   )
 }

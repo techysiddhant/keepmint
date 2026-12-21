@@ -7,11 +7,14 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useLibraryActions } from '@/components/library/library-actions'
 import { LINK_TYPE_DISPLAY, lengthText, linkTitle } from '@/components/library/link-display'
 import { safeHref } from '@/components/library/link-drawer'
-import { useLibrary } from '@/components/library/use-library'
+import { useEngine, useLibrary, useOfflineCopies } from '@/components/library/use-library'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { getPageContent, pushChangesBeforeUnload } from '@/lib/api'
+import { pushChangesBeforeUnload } from '@/lib/api'
 import { useStoredValue } from '@/lib/use-stored-value'
 import { cn } from '@/lib/utils'
+
+/** No connection and no copy of the page on this device. */
+class OfflineError extends Error {}
 
 const SIZES = [15, 17, 19, 21, 23] as const
 const SIZE_KEY = 'keepmint.readerSize'
@@ -31,12 +34,21 @@ export function Reader({ id }: { id: string }) {
   const saved = useRef<number | null>(null)
   const restored = useRef(false)
 
+  const engine = useEngine()
+  const offlineCopies = useOfflineCopies()
   const content = useQuery({
-    queryKey: ['page-content', id],
-    queryFn: () => getPageContent(id),
+    queryKey: ['page-content', engine.userId, id],
+    // The copy on this device first (works offline); otherwise fetch it and keep it here.
+    queryFn: async () => {
+      const local = await engine.localCopy(id)
+      if (local) return { paragraphs: local }
+      if (!navigator.onLine) throw new OfflineError()
+      return engine.saveCopy(id)
+    },
     enabled: Boolean(link?.hasPageCopy),
     // A copy never changes; "not available" may be a passing failure, so ask again next time.
     staleTime: (query) => (query.state.data?.paragraphs ? Number.POSITIVE_INFINITY : 0),
+    retry: (count, err) => !(err instanceof OfflineError) && count < 2,
   })
 
   const changeSize = (i: number) => setSavedSize(String(i))
@@ -102,7 +114,10 @@ export function Reader({ id }: { id: string }) {
   const saveOnHide = useEffectEvent(() => {
     if (document.visibilityState !== 'hidden') return
     const patch = takeProgressPatch(progress)
-    if (patch) pushChangesBeforeUnload([{ kind: 'link.update', id, patch }])
+    if (!patch) return
+    // Kept on this device (synced next time) and, if there's a connection, sent now.
+    void actions.updateLinks([id], patch)
+    pushChangesBeforeUnload([{ kind: 'link.update', id, patch }])
   })
   useEffect(() => {
     document.addEventListener('visibilitychange', saveOnHide)
@@ -148,7 +163,7 @@ export function Reader({ id }: { id: string }) {
         </span>
         {link.hasPageCopy && (
           <span className="hidden shrink-0 rounded-full border-2 border-border bg-mint px-2.5 py-0.5 text-xs font-bold text-sticker-ink tablet:inline">
-            ✓ Page saved
+            {offlineCopies.has(id) ? '✓ Saved for offline' : '✓ Page saved'}
           </span>
         )}
         <fieldset
@@ -247,7 +262,9 @@ export function Reader({ id }: { id: string }) {
           ) : link.hasPageCopy && content.isError ? (
             <div className="flex flex-col items-start gap-3">
               <p className="text-muted-foreground">
-                We couldn’t load the saved page just now. It’s still saved.
+                {content.error instanceof OfflineError
+                  ? 'This page isn’t saved on this device yet. Connect to the internet to read it here.'
+                  : 'We couldn’t load the saved page just now. It’s still saved.'}
               </p>
               <Button variant="outline" onClick={() => void content.refetch()}>
                 Try again

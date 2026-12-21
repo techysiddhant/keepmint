@@ -16,9 +16,11 @@ export default function TermsPage() {
       <section>
         <h2>The beta</h2>
         <p>
-          Keepmint is in public beta and free to use. Features may change, and the AI reads and
-          sorts a limited number of links per person each day. Links past the limit are still saved.
-          We’ll tell you well before introducing paid plans.
+          Keepmint is in beta and free to use. Places are limited: once they’re taken, new accounts
+          wait for approval before they can log in. Features may change, and the AI reads and sorts
+          a limited number of links per person each day; links past the limit are still saved.
+          Bookmark import is switched on per person, with its own one-time number of AI sorts. We’ll
+          tell you well before introducing paid plans.
         </p>
       </section>
       <section>

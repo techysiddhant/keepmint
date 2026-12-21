@@ -1,0 +1,1 @@
+CREATE INDEX "links_import_job_idx" ON "links" USING btree ("import_job_id") WHERE "links"."import_job_id" is not null;

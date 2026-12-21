@@ -15,7 +15,7 @@ const STEPS: Array<[string, string]> = [
 ]
 const COOLDOWN = 60
 
-export function VerifyPending({ email }: { email: string }) {
+export function VerifyPending({ email, waitlist = false }: { email: string; waitlist?: boolean }) {
   const [wait, setWait] = useState(0)
   const [sent, setSent] = useState(false)
   const inbox = mailAppUrl(email)
@@ -57,8 +57,17 @@ export function VerifyPending({ email }: { email: string }) {
         {email ? <strong className="text-foreground">{email}</strong> : 'your inbox'}. Open it on
         any device to confirm your account.
       </p>
+      {waitlist && (
+        <p className="rounded-[14px] border-2 border-sticker-ink bg-yellow px-4 py-3 text-sm font-semibold text-sticker-ink">
+          The beta is full right now, so you’re on the waitlist. Verify your email anyway: we’ll
+          email you as soon as your account is approved, and then you can log in.
+        </p>
+      )}
       <ol className="flex flex-col gap-2.5 rounded-[14px] border-2 border-dashed border-line px-4 py-3.5">
-        {STEPS.map(([bg, text], i) => (
+        {(waitlist
+          ? [...STEPS.slice(0, 2), ['bg-mint', 'Wait for the “You’re in” email, then log in']]
+          : STEPS
+        ).map(([bg, text], i) => (
           <li key={text} className="flex items-center gap-2.5">
             <span
               aria-hidden
