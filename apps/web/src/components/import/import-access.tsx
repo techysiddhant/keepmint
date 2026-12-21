@@ -53,7 +53,7 @@ export function ImportSoonBadge() {
 /** Request access → Requested → Import (or "Show progress" while one runs). */
 export function ImportButton({ size = 'sm' }: { size?: 'sm' | 'default' }) {
   const { online } = useSyncStatus()
-  const { data, isPending } = useImportState()
+  const { data, isPending, isError, refetch } = useImportState()
   const [asking, setAsking] = useState(false)
   const variant = 'outline' as const
 
@@ -61,6 +61,13 @@ export function ImportButton({ size = 'sm' }: { size?: 'sm' | 'default' }) {
     return (
       <Button size={size} variant={variant} disabled>
         Needs a connection
+      </Button>
+    )
+  }
+  if (isError && !data) {
+    return (
+      <Button size={size} variant={variant} onClick={() => void refetch()}>
+        Couldn’t load · Try again
       </Button>
     )
   }

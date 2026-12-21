@@ -37,11 +37,13 @@ export function InstallDialog() {
   const [dismissed, setDismissed] = useStoredValue(DISMISSED_KEY)
   const [installing, setInstalling] = useState(false)
 
-  // Offer it once on desktop, as soon as the browser says it can install.
+  // Offer it once on desktop, as soon as the browser says it can install — but never over
+  // another panel (the updated-terms prompt, say): it waits until that one is closed.
   const offer = !isPhone && install.canPrompt && !install.installed && dismissed === null
+  const idle = panel === null
   useEffect(() => {
-    if (offer) openPanel('install')
-  }, [offer])
+    if (offer && idle) openPanel('install')
+  }, [offer, idle])
 
   const open = panel === 'install'
   const close = () => {

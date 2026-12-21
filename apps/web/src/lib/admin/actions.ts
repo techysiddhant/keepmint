@@ -1,6 +1,7 @@
 import 'server-only'
+import { DEFAULTS } from '@keepmint/core'
 import { aiUsageDaily, appSettings, auditLog, importRequests, session, user } from '@keepmint/db'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { getDb } from '../db'
 
 /*
@@ -367,6 +368,102 @@ export async function setKillSwitch(actor: Actor, on: boolean, reason: string | 
       before: { killSwitch: was },
       after: { killSwitch: on },
       reason,
+    })
+  })
+}
+
+// ── Sign-up limit and waitlist ──────────────────────────────────────────────────────
+
+export const MAX_SIGNUP_LIMIT = 10_000
+
+/**
+ * Lets waiting accounts in (each audited). Accounts already approved or closed are skipped.
+ * Returns who to email; the emails go out after the commit.
+ */
+export async function approveSignups(actor: Actor, ids: string[]) {
+  return getDb().transaction(async (tx) => {
+    const found = await tx
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        status: user.approvalStatus,
+        deletedAt: user.deletedAt,
+      })
+      .from(user)
+      .where(inArray(user.id, ids))
+      .for('update')
+    const approved: { id: string; name: string; email: string }[] = []
+    for (const u of found) {
+      if (u.status !== 'waiting' || u.deletedAt) continue
+      await tx
+        .update(user)
+        .set({ approvalStatus: 'approved', approvedAt: new Date(), approvedBy: actor.id })
+        .where(eq(user.id, u.id))
+      await audit(tx, actor, {
+        target: u.id,
+        action: 'signup_approve',
+        before: { status: 'waiting' },
+        after: { status: 'approved' },
+        reason: null,
+      })
+      approved.push({ id: u.id, name: u.name, email: u.email })
+    }
+    return { approved, skipped: ids.length - approved.length }
+  })
+}
+
+/** Records that the "You're in" email reached Resend for these addresses. */
+export async function markApprovalEmailed(emails: string[]) {
+  if (!emails.length) return
+  await getDb()
+    .update(user)
+    .set({ approvalEmailedAt: new Date() })
+    .where(inArray(user.email, emails))
+}
+
+/** Approved accounts whose "You're in" email hasn't gone out yet (to send it again). */
+export async function unemailedApprovals(ids: string[]) {
+  return getDb()
+    .select({ id: user.id, email: user.email })
+    .from(user)
+    .where(
+      and(
+        inArray(user.id, ids),
+        eq(user.approvalStatus, 'approved'),
+        isNull(user.approvalEmailedAt),
+        isNull(user.deletedAt),
+      ),
+    )
+}
+
+/** How many accounts get in without approval (admins don't count). */
+export async function setSignupLimit(actor: Actor, limit: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SIGNUP_LIMIT) {
+    throw new AdminRefused(`Use a whole number from 1 to ${MAX_SIGNUP_LIMIT.toLocaleString()}.`)
+  }
+  return getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .select({ value: appSettings.value })
+      .from(appSettings)
+      .where(eq(appSettings.key, 'signup_limit'))
+      .for('update')
+    const was =
+      Number.isFinite(Number(row?.value)) && row ? Number(row.value) : DEFAULTS.signupLimit
+    if (was === limit) return
+    await tx
+      .insert(appSettings)
+      .values({ key: 'signup_limit', value: limit, updatedBy: actor.id })
+      .onConflictDoUpdate({
+        target: appSettings.key,
+        set: { value: limit, updatedBy: actor.id, updatedAt: new Date() },
+      })
+    await audit(tx, actor, {
+      target: null,
+      action: 'signup_limit',
+      before: { limit: was },
+      after: { limit },
+      reason: null,
     })
   })
 }

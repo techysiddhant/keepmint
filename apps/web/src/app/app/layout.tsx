@@ -1,3 +1,4 @@
+import { LEGAL_VERSION } from '@keepmint/core'
 import type { ReactNode } from 'react'
 import { AppShell } from '@/components/app-shell'
 import { AddLinkProvider } from '@/components/library/add-link'
@@ -10,6 +11,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     <LibraryUserProvider userId={user.id}>
       <AddLinkProvider>
         <AppShell
+          needsConsent={user.termsVersion !== LEGAL_VERSION}
           user={{
             name: user.name,
             email: user.email,

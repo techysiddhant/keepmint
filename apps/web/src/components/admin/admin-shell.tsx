@@ -7,6 +7,7 @@ import {
   LayoutDashboardIcon,
   ListIcon,
   type LucideIcon,
+  UserPlusIcon,
   UsersIcon,
 } from 'lucide-react'
 import Link from 'next/link'
@@ -21,6 +22,7 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: '/admin/users', label: 'Users', icon: UsersIcon },
   { href: '/admin/usage', label: 'AI usage', icon: GaugeIcon },
   { href: '/admin/imports', label: 'Imports', icon: ImportIcon },
+  { href: '/admin/signups', label: 'Sign-ups', icon: UserPlusIcon },
   { href: '/admin/audit', label: 'Audit log', icon: ListIcon },
 ]
 
@@ -36,11 +38,14 @@ function AdminBadge() {
 export function AdminShell({
   userCount,
   pendingImports,
+  waitingSignups,
   children,
 }: {
   userCount: number
   /** Import requests waiting for an answer (a badge on "Imports"). */
   pendingImports: number
+  /** Accounts waiting for approval (a badge on "Sign-ups"). */
+  waitingSignups: number
   children: ReactNode
 }) {
   const pathname = usePathname()
@@ -74,6 +79,12 @@ export function AdminShell({
               <span className="flex-1">{label}</span>
               {href === '/admin/users' && (
                 <span className="text-xs text-muted-foreground">{userCount.toLocaleString()}</span>
+              )}
+              {href === '/admin/signups' && waitingSignups > 0 && (
+                <span className="rounded-full border-2 border-sticker-ink bg-yellow px-1.75 text-xs text-sticker-ink">
+                  {waitingSignups}
+                  <span className="sr-only"> waiting</span>
+                </span>
               )}
               {href === '/admin/imports' && pendingImports > 0 && (
                 <span className="rounded-full border-2 border-sticker-ink bg-yellow px-1.75 text-xs text-sticker-ink">

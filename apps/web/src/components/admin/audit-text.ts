@@ -14,6 +14,8 @@ export const ACTION_NAME: Record<string, string> = {
   kill_switch_off: 'Kill switch off',
   import_approve: 'Import approved',
   import_deny: 'Import denied',
+  signup_approve: 'Sign-up approved',
+  signup_limit: 'Sign-up limit',
 }
 
 export const ACTION_BG: Record<string, string> = {
@@ -27,6 +29,8 @@ export const ACTION_BG: Record<string, string> = {
   kill_switch_off: 'bg-mint',
   import_approve: 'bg-sky',
   import_deny: 'bg-pink',
+  signup_approve: 'bg-mint',
+  signup_limit: 'bg-yellow',
 }
 
 const limitText = (v: unknown) =>
@@ -75,6 +79,14 @@ export function describeAudit(e: AuditRow) {
       }
     case 'import_deny':
       return { actor, text: `denied ${who}’s import request`, change: 'Requested → Denied' }
+    case 'signup_approve':
+      return { actor, text: `approved ${who}’s sign-up`, change: 'Waiting → Approved' }
+    case 'signup_limit':
+      return {
+        actor,
+        text: 'changed the sign-up limit',
+        change: `${String(b.limit ?? '?')} → ${String(a.limit ?? '?')} accounts`,
+      }
     case 'kill_switch_on':
     case 'kill_switch_off':
       return {

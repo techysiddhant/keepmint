@@ -12,6 +12,7 @@ import {
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { type ReactNode, useEffect } from 'react'
+import { ConsentDialog } from '@/components/consent-dialog'
 import { ImportDialog } from '@/components/import/import-dialog'
 import { ImportWatcher } from '@/components/import/use-import'
 import { useAddLink } from '@/components/library/add-link'
@@ -42,7 +43,16 @@ function useIsActive() {
 }
 
 /** Desktop sidebar (≥1101px), tablet icon rail (601–1100px), phone top bar + bottom tabs. */
-export function AppShell({ user, children }: { user: ShellUser; children: ReactNode }) {
+export function AppShell({
+  user,
+  needsConsent = false,
+  children,
+}: {
+  user: ShellUser
+  /** Agreed to an older version of the Terms and Privacy Policy. */
+  needsConsent?: boolean
+  children: ReactNode
+}) {
   const isActive = useIsActive()
   const { open: openAddLink } = useAddLink()
   const { askLogOut } = useLogOut()
@@ -219,6 +229,7 @@ export function AppShell({ user, children }: { user: ShellUser; children: ReactN
       <InstallDialog />
       <ImportDialog />
       <ImportWatcher />
+      <ConsentDialog needed={needsConsent} />
       <LogOutDialog />
     </div>
   )

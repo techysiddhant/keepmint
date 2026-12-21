@@ -1,19 +1,24 @@
-import { importApprovedEmail, importDeniedEmail } from '@keepmint/email'
+import { importApprovedEmail, importDeniedEmail, signupApprovedEmail } from '@keepmint/email'
 import { z } from 'zod'
 import {
   AdminRefused,
+  approveSignups,
   decideImport,
   LIMIT_DURATIONS,
   MAX_DAILY_LIMIT,
   MAX_IMPORT_AI_SORTS,
+  MAX_SIGNUP_LIMIT,
+  markApprovalEmailed,
   resetUsage,
   setAiEnabled,
   setKillSwitch,
   setLimit,
+  setSignupLimit,
   setSuspended,
+  unemailedApprovals,
 } from '@/lib/admin/actions'
 import { atLimitUserIds } from '@/lib/admin/queries'
-import { sendEmail } from '@/lib/email'
+import { sendEmail, sendEmailBatch } from '@/lib/email'
 import { serverEnv } from '@/lib/env'
 import { sameOrigin } from '@/lib/request'
 import { getSession, isAdminRole } from '@/lib/session'
@@ -45,6 +50,18 @@ const actionSchema = z.discriminatedUnion('action', [
     action: z.literal('import_approve'),
     requestId: z.uuid(),
     aiSorts: z.number().int().min(1).max(MAX_IMPORT_AI_SORTS),
+  }),
+  z.object({
+    action: z.literal('signup_approve'),
+    userIds: z.array(z.string().min(1).max(64)).min(1).max(100),
+  }),
+  z.object({
+    action: z.literal('signup_resend'),
+    userIds: z.array(z.string().min(1).max(64)).min(1).max(100),
+  }),
+  z.object({
+    action: z.literal('signup_limit'),
+    limit: z.number().int().min(1).max(MAX_SIGNUP_LIMIT),
   }),
   z.object({
     action: z.literal('import_deny'),
@@ -85,6 +102,27 @@ export async function POST(request: Request) {
       case 'kill_switch':
         await setKillSwitch(actor, a.on, a.reason)
         return Response.json({ ok: true })
+      case 'signup_approve': {
+        const { approved, skipped } = await approveSignups(actor, a.userIds)
+        const sent = await sendApprovalEmails(approved.map((u) => u.email))
+        return Response.json({
+          changed: approved.length,
+          skipped,
+          emailed: sent === approved.length,
+        })
+      }
+      case 'signup_resend': {
+        const due = await unemailedApprovals(a.userIds)
+        const sent = await sendApprovalEmails(due.map((u) => u.email))
+        return Response.json({
+          changed: sent,
+          skipped: a.userIds.length - due.length,
+          emailed: sent === due.length,
+        })
+      }
+      case 'signup_limit':
+        await setSignupLimit(actor, a.limit)
+        return Response.json({ ok: true })
       case 'import_approve':
       case 'import_deny': {
         const approve = a.action === 'import_approve'
@@ -116,4 +154,17 @@ export async function POST(request: Request) {
     }
     throw err
   }
+}
+
+/**
+ * "You're in" emails, in paced batches. Each batch that reaches Resend is recorded, so a
+ * failed one shows up on Admin → Sign-ups to send again.
+ */
+async function sendApprovalEmails(emails: string[]) {
+  if (!emails.length) return 0
+  return sendEmailBatch(
+    emails,
+    await signupApprovedEmail({ appUrl: serverEnv().BETTER_AUTH_URL }),
+    markApprovalEmailed,
+  )
 }

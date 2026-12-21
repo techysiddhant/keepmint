@@ -83,7 +83,8 @@ export const importJobs = pgTable(
     fileKey: text(),
     fileName: text().notNull(),
     browser: text(),
-    folders: jsonb().$type<Array<{ path: string; count: number; selected: boolean }>>(),
+    folders:
+      jsonb().$type<Array<{ path: string; count: number; selected: boolean; used?: boolean }>>(),
     foldersToCollections: boolean().notNull().default(true),
     total: integer().notNull().default(0),
     skippedDuplicates: integer().notNull().default(0),
@@ -93,6 +94,8 @@ export const importJobs = pgTable(
     failed: integer().notNull().default(0),
     batchId: text(),
     error: text(),
+    /** When the import's last check-in ran (the daily sweep only restarts silent imports). */
+    lastCheckAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     finishedAt: timestamp({ withTimezone: true }),
   },

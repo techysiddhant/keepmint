@@ -23,6 +23,7 @@ export function Avatar({ id, name, className }: { id: string; name: string; clas
 /** Account status for the badge: closed, suspended, AI off, owner/admin, or active. */
 export function statusOf(u: AdminUserRow) {
   if (u.closed) return { label: 'Closed', bg: 'bg-muted' }
+  if (u.waiting) return { label: 'Waiting', bg: 'bg-yellow' }
   if (u.banned) return { label: 'Suspended', bg: 'bg-pink' }
   if (!u.aiEnabled) return { label: 'AI off', bg: 'bg-yellow' }
   if (u.role.includes('owner')) return { label: 'Owner', bg: 'bg-lilac' }

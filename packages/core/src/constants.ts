@@ -2,6 +2,8 @@
 export const DEFAULTS = {
   dailyAiLimit: 50,
   importAllowance: 300,
+  /** Accounts let in automatically; after that, sign-ups wait for approval. */
+  signupLimit: 50,
   dailySpendCeilingUsd: 3,
   reviewConfidenceThreshold: 0.6,
 } as const
@@ -10,7 +12,7 @@ export const DEFAULTS = {
  * Version of the Terms and Privacy Policy a user agrees to at sign-up (the pages'
  * "Last updated" date). Bump it whenever either page changes in a way that needs new consent.
  */
-export const LEGAL_VERSION = '2026-11-02'
+export const LEGAL_VERSION = '2026-11-13'
 
 export const AI_MODEL = 'claude-haiku-5-5'
 
@@ -57,16 +59,6 @@ export type AiSkipReason = (typeof AI_SKIP_REASONS)[number]
 
 export const COLLECTION_COLORS = ['violet', 'pink', 'yellow', 'mint', 'sky', 'lilac'] as const
 export type CollectionColor = (typeof COLLECTION_COLORS)[number]
-
-/** Names of pg-boss queues shared by the web app (producer) and the worker (consumer). */
-export const QUEUES = {
-  processLink: 'process-link',
-  processImport: 'process-import',
-  fillCollection: 'fill-collection',
-  ping: 'ping',
-  /** Nightly copy of AI call totals into ai_spend_daily (no deletes). */
-  spendRollup: 'spend-rollup',
-} as const
 
 /** "Try a sample link" in the Add link dialog and the first-run screen. */
 export const SAMPLE_LINKS = [

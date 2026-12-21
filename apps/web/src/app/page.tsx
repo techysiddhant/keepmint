@@ -1,4 +1,5 @@
 import { DEFAULTS } from '@keepmint/core'
+import { getAppSettings, signupPlacesUsed } from '@keepmint/db'
 import {
   ArrowRightIcon,
   BookOpenIcon,
@@ -28,6 +29,7 @@ import {
 } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
+import { getDb } from '@/lib/db'
 import { cn } from '@/lib/utils'
 
 export const metadata: Metadata = {
@@ -196,7 +198,23 @@ const FOOTER_STICKERS = [
   ],
 ] as const
 
-export default function HomePage() {
+/** Re-checked every minute, so a full beta (or a raised limit) shows here without a deploy. */
+export const revalidate = 60
+
+/** Every sign-up place is taken (new accounts join the waitlist). Open if unknown. */
+async function betaFull() {
+  try {
+    const db = getDb()
+    const [{ signupLimit }, used] = await Promise.all([getAppSettings(db), signupPlacesUsed(db)])
+    return used >= signupLimit
+  } catch {
+    return false
+  }
+}
+
+export default async function HomePage() {
+  const full = await betaFull()
+  const cta = full ? 'Join the waitlist' : 'Start free in the beta'
   return (
     <div className="text-[17px]">
       <LandingNav />
@@ -229,7 +247,8 @@ export default function HomePage() {
             </p>
             <div className="flex animate-rise flex-wrap gap-3.5 [animation-delay:.24s]">
               <Link href="/signup" className={buttonVariants({ size: 'xl' })}>
-                Start saving free <ArrowRightIcon className="size-5" aria-hidden />
+                {full ? 'Join the waitlist' : 'Start saving free'}{' '}
+                <ArrowRightIcon className="size-5" aria-hidden />
               </Link>
               <a href="#demo" className={buttonVariants({ variant: 'secondary', size: 'xl' })}>
                 <span
@@ -242,7 +261,11 @@ export default function HomePage() {
               </a>
             </div>
             <ul className="flex animate-rise flex-wrap gap-x-5.5 gap-y-2 text-[15px] font-medium text-muted-foreground [animation-delay:.34s]">
-              {['Free during the beta', 'No credit card', 'Runs in any browser'].map((t) => (
+              {[
+                full ? 'Beta is full: join the waitlist' : 'Free during the beta',
+                'No credit card',
+                'Runs in any browser',
+              ].map((t) => (
                 <li key={t} className="flex items-center gap-1.5">
                   <CheckIcon className="size-4" aria-hidden strokeWidth={3} />
                   {t}
@@ -438,13 +461,15 @@ export default function HomePage() {
           <div className="mb-10 flex flex-col items-center gap-3.5 text-center">
             <Badge variant="mint" className="gap-2 rounded-full px-3.5 py-1.5 text-sm">
               <span aria-hidden className="size-2 rounded-full bg-sticker-ink" />
-              Public beta
+              {full ? 'Beta is full' : 'Public beta'}
             </Badge>
             <h2 id="price-h" className={h2}>
               Free while we’re in beta
             </h2>
             <p className="max-w-140 text-lg text-muted-foreground">
-              No plans to pick and no card to add. Sign up and start saving.
+              {full
+                ? 'No plans to pick and no card to add. The beta is full right now: sign up to join the waitlist, and we’ll email you when you’re in.'
+                : 'No plans to pick and no card to add. Sign up and start saving.'}
             </p>
           </div>
           <div className="flex flex-wrap overflow-hidden rounded-[28px] border-[3px] border-border bg-card shadow-pop">
@@ -476,7 +501,7 @@ export default function HomePage() {
                 href="/signup"
                 className={cn(buttonVariants({ size: 'xl' }), onBrand, 'mt-auto')}
               >
-                Start free in the beta →
+                {cta} →
               </Link>
               <span className="text-center text-[13px] font-semibold">No credit card needed</span>
             </div>
@@ -539,14 +564,16 @@ export default function HomePage() {
                 Ready to stop losing links?
               </h2>
               <p className="text-lg text-brand-soft">
-                The beta is open. Sign up and save your first link in under a minute.
+                {full
+                  ? 'The beta is full right now. Sign up to join the waitlist, and we’ll email you as soon as your account is approved.'
+                  : 'The beta is open. Sign up and save your first link in under a minute.'}
               </p>
               <div className="flex flex-wrap gap-3">
                 <Link
                   href="/signup"
                   className={cn(buttonVariants({ variant: 'sticker', size: 'xl' }), onBrand)}
                 >
-                  Start free in the beta <ArrowRightIcon className="size-5" aria-hidden />
+                  {cta} <ArrowRightIcon className="size-5" aria-hidden />
                 </Link>
                 <a
                   href="#demo"
@@ -604,9 +631,11 @@ export default function HomePage() {
 
       {/* PHONE STICKY CTA */}
       <div className="sticky bottom-0 z-10 flex items-center gap-3 border-t-2 border-border bg-background px-4 py-3 min-[641px]:hidden">
-        <span className="flex-1 text-[15px] font-bold">Free during the beta</span>
+        <span className="flex-1 text-[15px] font-bold">
+          {full ? 'Beta is full' : 'Free during the beta'}
+        </span>
         <Link href="/signup" className={buttonVariants()}>
-          Start free
+          {full ? 'Join waitlist' : 'Start free'}
         </Link>
       </div>
     </div>

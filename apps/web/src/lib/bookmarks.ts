@@ -1,4 +1,4 @@
-import { normalizeLinkUrl } from '@keepmint/core'
+import { normalizeLinkUrl, parseLinkInput } from '@keepmint/core'
 import { MAX_IMPORT_URL_LENGTH } from './validation/import'
 
 /** One bookmark from the file: its folder is the innermost one it sits in. */
@@ -78,7 +78,7 @@ export function parseBookmarksHtml(html: string): ParsedBookmarks {
       url: href,
       title: a.textContent?.replace(/\s+/g, ' ').trim().slice(0, 500) || null,
       folder: name,
-      addedAt: Number.isFinite(added) && added > 0 ? Math.round(ms) : null,
+      addedAt: Number.isSafeInteger(Math.round(ms)) && Math.round(ms) > 0 ? Math.round(ms) : null,
     })
     if (name) {
       const key = name.toLowerCase()
@@ -91,10 +91,14 @@ export function parseBookmarksHtml(html: string): ParsedBookmarks {
   return { links, folders, tooLong }
 }
 
-/** Normalised URL, for spotting links already in the library on this device. */
+/**
+ * Normalised URL, for spotting links already in the library on this device. Built exactly
+ * as the server builds its duplicate hash (parse, then normalise), so a link skipped here
+ * is one the server would skip too.
+ */
 export function sameLinkKey(url: string) {
   try {
-    return normalizeLinkUrl(url)
+    return normalizeLinkUrl(parseLinkInput(url)?.href ?? url)
   } catch {
     return url
   }

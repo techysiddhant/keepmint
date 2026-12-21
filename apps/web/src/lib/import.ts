@@ -5,7 +5,6 @@ import {
   cleanCollectionName,
   detectTypeFromHost,
   parseLinkInput,
-  QUEUES,
   urlHash,
 } from '@keepmint/core'
 import {
@@ -17,9 +16,8 @@ import {
   user,
 } from '@keepmint/db'
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { fromDrizzle } from 'pg-boss'
+import { enqueueImportCheck, enqueueLinks } from '@/server/jobs/queue'
 import { getDb } from './db'
-import { getBoss } from './queue'
 import type { ImportStart } from './validation/import'
 
 /** Where an import stands, for the dialog's progress and summary steps. */
@@ -81,6 +79,7 @@ export async function getImportState(userId: string): Promise<ImportState> {
       .orderBy(desc(importJobs.createdAt))
       .limit(1),
   ])
+  if (job) await restartIfStalled(job)
   return {
     access: u?.access ?? 'none',
     aiLeft: Math.max(0, (u?.allowance ?? 0) - (u?.used ?? 0)),
@@ -93,6 +92,21 @@ export async function getImportState(userId: string): Promise<ImportState> {
       : null,
     job: job ? await jobView(job) : null,
   }
+}
+
+/** An import's check-ins run every 1–10 minutes; this long without one means they stopped. */
+const STALLED_CHECK_MS = 30 * 60 * 1000
+
+/**
+ * The daily sweep restarts silent imports, but someone watching their import shouldn't wait
+ * for it: when its check-ins have gone quiet, send a new one now. The dedup id inside
+ * enqueueImportCheck keeps a burst of polls from starting more than one.
+ */
+async function restartIfStalled(job: typeof importJobs.$inferSelect) {
+  if (job.status !== 'saving' && job.status !== 'sorting') return
+  const last = (job.lastCheckAt ?? job.createdAt).getTime()
+  if (Date.now() - last < STALLED_CHECK_MS) return
+  await enqueueImportCheck(job.id, 0)
 }
 
 async function jobView(job: typeof importJobs.$inferSelect): Promise<ImportJobView> {
@@ -130,7 +144,7 @@ async function jobView(job: typeof importJobs.$inferSelect): Promise<ImportJobVi
     failed,
     waitingForAi: waiting,
     collectionsFromFolders: job.foldersToCollections
-      ? (job.folders ?? []).filter((f) => f.selected && f.path).length
+      ? (job.folders ?? []).filter((f) => (f.used ?? f.selected) && f.path).length
       : 0,
     createdAt: job.createdAt.toISOString(),
     finishedAt: job.finishedAt?.toISOString() ?? null,
@@ -196,7 +210,8 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
     })
   }
 
-  return db.transaction(async (tx) => {
+  let queued: { jobId: string; linkIds: string[]; collectionIds: string[] } | null = null
+  const result = await db.transaction(async (tx): Promise<StartResult> => {
     const [u] = await tx
       .select({ access: user.importAccess, deletedAt: user.deletedAt })
       .from(user)
@@ -242,46 +257,61 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
         browser: input.browser,
         folders: input.folders.map((f) => ({ path: f.name, count: f.count, selected: f.selected })),
         foldersToCollections: input.foldersToCollections,
-        total: input.links.length,
-        skippedDuplicates: input.links.length - fresh.length,
+        total: input.links.length + input.alreadySaved,
+        skippedDuplicates: input.links.length - fresh.length + input.alreadySaved,
       })
       .returning({ id: importJobs.id })
     if (!job) throw new Error('import job not created')
 
-    // Folders → collections: an existing collection with the same name is reused.
+    // Folders → collections: an existing collection with the same name is reused. One read
+    // for the existing ones, one insert for the rest (a name taken meanwhile is looked up).
     const collectionIds = new Map<string, string>()
+    const createdIds: string[] = []
     if (input.foldersToCollections) {
-      const names = [...new Set(fresh.map((f) => f.folder).filter((f): f is string => !!f))]
-      let [{ count } = { count: 0 }] = await tx
-        .select({ count: sql<number>`count(*)::int` })
-        .from(collections)
-        .where(eq(collections.userId, userId))
-      for (const name of names) {
-        const key = name.toLowerCase()
-        if (collectionIds.has(key)) continue
-        const [found] = await tx
-          .select({ id: collections.id })
-          .from(collections)
-          .where(
-            and(
-              eq(collections.userId, userId),
-              isNull(collections.deletedAt),
-              sql`lower(${collections.name}) = ${key}`,
-            ),
-          )
-        if (found) {
-          collectionIds.set(key, found.id)
-          continue
+      const byKey = new Map<string, string>()
+      for (const f of fresh) if (f.folder) byKey.set(f.folder.toLowerCase(), f.folder)
+      const keys = [...byKey.keys()]
+      const findExisting = async (wanted: string[]) => {
+        for (let i = 0; i < wanted.length; i += 1000) {
+          const found = await tx
+            .select({ id: collections.id, key: sql<string>`lower(${collections.name})` })
+            .from(collections)
+            .where(
+              and(
+                eq(collections.userId, userId),
+                isNull(collections.deletedAt),
+                inArray(sql`lower(${collections.name})`, wanted.slice(i, i + 1000)),
+              ),
+            )
+          for (const c of found) collectionIds.set(c.key, c.id)
         }
-        const id = randomUUID()
-        await tx.insert(collections).values({
-          id,
+      }
+      await findExisting(keys)
+      const missing = keys.filter((k) => !collectionIds.has(k))
+      if (missing.length) {
+        const [{ count } = { count: 0 }] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(collections)
+          .where(eq(collections.userId, userId))
+        const rows = missing.map((key, n) => ({
+          id: randomUUID(),
           userId,
-          name,
-          color: COLLECTION_COLORS[count % COLLECTION_COLORS.length],
-        })
-        count++
-        collectionIds.set(key, id)
+          name: byKey.get(key) as string,
+          color: COLLECTION_COLORS[(count + n) % COLLECTION_COLORS.length],
+        }))
+        for (let i = 0; i < rows.length; i += 500) {
+          const made = await tx
+            .insert(collections)
+            .values(rows.slice(i, i + 500))
+            .onConflictDoNothing()
+            .returning({ id: collections.id, key: sql<string>`lower(${collections.name})` })
+          for (const c of made) {
+            collectionIds.set(c.key, c.id)
+            createdIds.push(c.id)
+          }
+        }
+        // Any name that conflicted was made meanwhile: use that one.
+        await findExisting(missing.filter((k) => !collectionIds.has(k)))
       }
     }
 
@@ -313,20 +343,56 @@ export async function startImport(userId: string, input: ImportStart): Promise<S
       for (const r of rows) ids.push(r.id)
     }
 
-    // Same transaction as the rows. Imported links wait behind everyday saves (priority -1),
-    // so a big import never holds up a link someone saves meanwhile.
-    const boss = await getBoss()
-    const options = { db: fromDrizzle(tx, sql) }
-    await boss.insert(
-      QUEUES.processLink,
-      ids.map((linkId) => ({ data: { linkId }, priority: -1 })),
-      options,
-    )
-    await boss.send(
-      QUEUES.processImport,
-      { jobId: job.id },
-      { ...options, startAfter: 20, singletonKey: job.id },
-    )
+    // "Collections from your folders" in the summary: the folder collections these links
+    // actually went into (a selected folder whose links were all duplicates doesn't count).
+    if (input.foldersToCollections && ids.length) {
+      const used = await tx
+        .selectDistinct({ name: sql<string>`lower(${collections.name})` })
+        .from(links)
+        .innerJoin(collections, eq(collections.id, links.collectionId))
+        .where(eq(links.importJobId, job.id))
+      const usedNames = new Set(used.map((u) => u.name))
+      await tx
+        .update(importJobs)
+        .set({
+          folders: input.folders.map((f) => ({
+            path: f.name,
+            count: f.count,
+            selected: f.selected,
+            used: f.selected && usedNames.has(f.name.trim().toLowerCase()),
+          })),
+        })
+        .where(eq(importJobs.id, job.id))
+    }
+
+    queued = { jobId: job.id, linkIds: ids, collectionIds: createdIds }
     return { ok: true, jobId: job.id, saved: ids.length, skipped: input.links.length - ids.length }
   })
+  // After the commit (the job routes must see the rows). Imported links run in their own,
+  // smaller lane, so a big import never holds up a link someone saves meanwhile. Links whose
+  // job couldn't be sent stay `queued` and are picked up by the daily sweep.
+  // Set inside the transaction callback (TypeScript can't see that), hence the cast.
+  const done = queued as { jobId: string; linkIds: string[]; collectionIds: string[] } | null
+  if (done) {
+    const { jobId, linkIds, collectionIds } = done
+    // This transaction ran a while, and its rows got sync versions when they were written.
+    // A device that synced meanwhile may already be past those versions, so give the rows
+    // fresh ones now (an update does that), or they'd never reach it.
+    try {
+      await db.execute(sql`update links set updated_at = now() where import_job_id = ${jobId}`)
+      if (collectionIds.length) {
+        await db
+          .update(collections)
+          .set({ updatedAt: new Date() })
+          .where(inArray(collections.id, collectionIds))
+      }
+    } catch (err) {
+      // The import's first check-in refreshes the collections again, and every link gets a
+      // new version when it's read, so nothing stays hidden from a device.
+      console.error('[import] could not refresh sync versions', (err as Error)?.name)
+    }
+    await enqueueLinks(linkIds, 'import')
+    await enqueueImportCheck(jobId, 20)
+  }
+  return result
 }
