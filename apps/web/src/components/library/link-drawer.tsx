@@ -1,16 +1,20 @@
 'use client'
 
-import { isLinkBusy, isLinkStuck } from '@keepmint/core'
+import { isLinkBusy, isLinkStuck, type SyncLink } from '@keepmint/core'
 import {
   BookmarkIcon,
   CheckIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   FileCheckIcon,
   RotateCwIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
+import Link from 'next/link'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
@@ -18,8 +22,15 @@ import { useIsPhone } from '@/lib/use-media'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { useLibraryActions } from './library-actions'
-import { formatBytes, LINK_TYPE_DISPLAY, lengthText, linkTitle, timeAgo } from './link-display'
-import { useLibrary } from './use-library'
+import {
+  busyLabel,
+  formatBytes,
+  LINK_TYPE_DISPLAY,
+  lengthText,
+  linkTitle,
+  timeAgo,
+} from './link-display'
+import { useEngine, useLibrary, useOfflineCopies, useSyncStatus } from './use-library'
 
 /** Only http(s) links become clickable (saved URLs are checked on the server too). */
 export const safeHref = (url: string) => (/^https?:\/\//i.test(url) ? url : undefined)
@@ -47,6 +58,22 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
   const [note, setNote] = useState(link?.note ?? '')
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const engine = useEngine()
+  const { online } = useSyncStatus()
+  const offlineCopy = useOfflineCopies().get(linkId)
+  const [savingCopy, setSavingCopy] = useState(false)
+  const saveForOffline = async () => {
+    setSavingCopy(true)
+    try {
+      const res = await engine.saveCopy(linkId)
+      if (res.paragraphs) toast('Saved for offline')
+      else toast.error(res.reason)
+    } catch {
+      toast.error('Couldn’t save it for offline. Try again in a moment.')
+    } finally {
+      setSavingCopy(false)
+    }
+  }
 
   const savedNote = useRef(link?.note ?? null)
   const saveNote = () => {
@@ -115,7 +142,7 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
             {lengthText(link) ? ` · ${lengthText(link)}` : ''}
           </span>
           <SheetTitle className="font-display text-xl leading-tight font-bold tracking-tight">
-            {busy ? 'Reading the page…' : linkTitle(link)}
+            {busy ? busyLabel(link) : linkTitle(link)}
           </SheetTitle>
           <SheetDescription className="sr-only">
             Details, collection, tags and note
@@ -143,15 +170,18 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
         ) : link.status === 'failed' || isLinkStuck(link, now) ? (
           <div className="flex flex-col items-start gap-2.5 rounded-[14px] border-2 border-border bg-fail-soft p-3.5 text-err-ink">
             <p>{link.failReason ?? 'This is taking too long.'}</p>
-            <Button size="sm" onClick={() => void retryLink(link.id)}>
+            <Button
+              size="sm"
+              disabled={!online}
+              title={online ? undefined : 'Retrying needs a connection'}
+              onClick={() => void retryLink(link.id)}
+            >
               <RotateCwIcon aria-hidden />
               Retry
             </Button>
           </div>
         ) : link.status === 'no_ai' ? (
-          <p className="rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm text-muted-foreground">
-            Not summarised — AI sorting was off or used up when this was saved.
-          </p>
+          <NoAiNote link={link} onSort={() => void retryLink(link.id)} />
         ) : null}
 
         <div className="flex flex-col gap-2">
@@ -231,22 +261,42 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <div
-            className={cn(
-              'flex flex-col rounded-xl border-2 border-border px-3 py-2.5',
-              link.hasPageCopy ? 'bg-mint text-sticker-ink' : 'text-muted-foreground',
-            )}
-          >
-            <strong className="flex items-center gap-1.5 text-sm">
-              {link.hasPageCopy && <FileCheckIcon aria-hidden className="size-4" />}
-              {link.hasPageCopy ? 'Page copy saved' : 'No page copy'}
-            </strong>
-            <span className="text-xs font-semibold">
-              {link.hasPageCopy && link.contentBytes
-                ? formatBytes(link.contentBytes)
-                : 'Only reading pages are kept'}
-            </span>
-          </div>
+          {offlineCopy ? (
+            <div className="flex flex-col rounded-xl border-2 border-border bg-mint px-3 py-2.5 text-sticker-ink">
+              <strong className="flex items-center gap-1.5 text-sm">
+                <FileCheckIcon aria-hidden className="size-4" />
+                Saved for offline
+              </strong>
+              <span className="text-xs font-semibold">
+                {formatBytes(offlineCopy.bytes)} on this device
+              </span>
+            </div>
+          ) : link.hasPageCopy ? (
+            <Button
+              variant="outline"
+              className="h-auto flex-col items-start gap-0 px-3 py-2.5 text-left"
+              disabled={savingCopy || !online}
+              onClick={() => void saveForOffline()}
+            >
+              <span className="flex items-center gap-1.5 text-sm">
+                <DownloadIcon aria-hidden className="size-4" />
+                {savingCopy ? 'Saving…' : 'Save for offline'}
+              </span>
+              <span className="text-xs font-semibold text-muted-foreground">
+                {online ? 'Read it with no connection' : 'Needs a connection'}
+              </span>
+            </Button>
+          ) : link.pendingSync ? (
+            <div className="flex flex-col rounded-xl border-2 border-border bg-sky px-3 py-2.5 text-sticker-ink">
+              <strong className="text-sm">Waiting to sync</strong>
+              <span className="text-xs font-semibold">The page is read once it syncs</span>
+            </div>
+          ) : (
+            <div className="flex flex-col rounded-xl border-2 border-border px-3 py-2.5 text-muted-foreground">
+              <strong className="text-sm">No page copy</strong>
+              <span className="text-xs font-semibold">Only reading pages are kept</span>
+            </div>
+          )}
           <Button
             variant={link.readState === 'done' ? 'default' : 'outline'}
             aria-pressed={link.readState === 'done'}
@@ -302,5 +352,53 @@ function DrawerBody({ linkId, onClose }: { linkId: string; onClose: () => void }
         )}
       </div>
     </>
+  )
+}
+
+/**
+ * A link saved without AI: why, and "Sort with AI" to run it now (it uses one of today's
+ * sorts, so it waits for midnight once they're gone).
+ */
+function NoAiNote({ link, onSort }: { link: SyncLink; onSort: () => void }) {
+  const { usage } = useLibrary()
+  const { online } = useSyncStatus()
+  if (link.aiSkipReason === 'turned_off') {
+    return (
+      <p className="rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm text-muted-foreground">
+        Not summarised or sorted — both were turned off in{' '}
+        <Link href="/app/settings?section=ai" className="font-bold text-foreground underline">
+          Settings → AI & sorting
+        </Link>{' '}
+        when you saved it.
+      </p>
+    )
+  }
+  const left = usage ? usage.limit - usage.used : 0
+  const canSort = online && Boolean(usage?.enabled) && left > 0
+  const why =
+    link.aiSkipReason === 'daily_limit'
+      ? 'Saved without AI — that day’s AI sorts were used up.'
+      : link.aiSkipReason === 'import_over_allowance'
+        ? 'Imported without AI — it was beyond your import’s AI allowance.'
+        : 'Saved without AI — AI sorting wasn’t available then.'
+  return (
+    <div className="flex flex-col items-start gap-2.5 rounded-[14px] border-2 border-dashed border-line p-3.5 text-sm">
+      <p className="text-muted-foreground">{why}</p>
+      <Button size="sm" disabled={!canSort} onClick={onSort}>
+        <SparklesIcon aria-hidden />
+        Sort with AI
+      </Button>
+      <span className="text-xs font-semibold text-muted-foreground">
+        {!online
+          ? 'Needs a connection.'
+          : !usage
+            ? 'Checking today’s AI sorts…'
+            : !usage.enabled
+              ? 'AI sorting is off for your account.'
+              : left > 0
+                ? `Uses 1 of today’s ${left} AI ${left === 1 ? 'sort' : 'sorts'} left.`
+                : 'No AI sorts left today. Try again after midnight.'}
+      </span>
+    </div>
   )
 }

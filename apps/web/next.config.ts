@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { withSerwist } from '@serwist/turbopack'
 import { config } from 'dotenv'
 import type { NextConfig } from 'next'
 
@@ -7,7 +8,7 @@ config({ path: resolve(import.meta.dirname, '../../.env'), quiet: true })
 
 const nextConfig: NextConfig = {
   transpilePackages: ['@keepmint/core', '@keepmint/db', '@keepmint/email'],
-  serverExternalPackages: ['pg', 'pg-boss'],
+  serverExternalPackages: ['pg'],
   // Keep the dev badge off the sidebar's bottom-left Settings button.
   devIndicators: { position: 'bottom-right' },
   poweredByHeader: false,
@@ -30,4 +31,5 @@ const nextConfig: NextConfig = {
   },
 }
 
-export default nextConfig
+// Lets the service-worker route (app/serwist) bundle src/sw.ts with esbuild.
+export default withSerwist(nextConfig)

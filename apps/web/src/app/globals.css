@@ -51,7 +51,8 @@
   --accent-ink: #5536e0;
   --up-ink: #0b6b42;
   --brand: #6a4cf5;
-  --brand-soft: #e6e0ff;
+  /* #f4f1ff keeps small text on the brand purple at 4.76:1 (AA). */
+  --brand-soft: #f4f1ff;
 }
 
 .dark {

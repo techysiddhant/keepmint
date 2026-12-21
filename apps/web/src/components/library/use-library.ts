@@ -1,302 +1,165 @@
 'use client'
 
+import type { SyncResult } from '@keepmint/core'
 import {
-  type AiUsage,
-  isLinkBusy,
-  isLinkStuck,
-  type SyncCollection,
-  type SyncLink,
-  type SyncResult,
-  type SyncSuggestion,
-} from '@keepmint/core'
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createContext, createElement, type ReactNode, useContext } from 'react'
+  createContext,
+  createElement,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+} from 'react'
 import { toast } from 'sonner'
-import { pullChanges, pushChanges } from '@/lib/api'
+import { pushChanges } from '@/lib/api'
+import { META_DEFAULTS } from '@/lib/local-db'
+import {
+  type CopiesSnapshot,
+  getEngine,
+  type LibrarySnapshot,
+  type SyncEngine,
+  type SyncStatus,
+} from '@/lib/sync-engine'
 
-/** Rows newer than the cursor can commit slightly out of order; re-read a few. */
-const PULL_OVERLAP = 50
-const POLL_MS = 15_000
-/** Right after a save, poll faster so the summary shows up within seconds. */
-const FAST_POLL_MS = 3_000
-const FAST_POLL_FOR_MS = 60_000
-
-/**
- * One cache entry per user. The query client outlives sign-out (it lives in the root
- * providers), so a key without the user would hand the next account in this tab the
- * previous one's links and sync cursor.
- */
-export const libraryQueryKey = (userId: string) => ['library', userId] as const
-export type LibraryKey = ReturnType<typeof libraryQueryKey>
+/** How long a save waits for the server before saying "saved offline". */
+const SAVE_WAIT_MS = 8_000
 
 const LibraryUserContext = createContext<string | null>(null)
 
-/** The current user's library cache key (for actions outside useLibrary). */
-export function useLibraryKey(): LibraryKey {
+/** The signed-in user's id (for actions and caches outside useLibrary). */
+export function useLibraryUser(): string {
   const userId = useContext(LibraryUserContext)
-  if (!userId) throw new Error('useLibraryKey must be used inside <LibraryUserProvider>')
-  return libraryQueryKey(userId)
+  if (!userId) throw new Error('useLibraryUser must be used inside <LibraryUserProvider>')
+  return userId
 }
 
-/** Tells useLibrary whose library it is (set once in the app layout). */
+/** Whose library it is (set once in the app layout); also keeps it syncing while mounted. */
 export function LibraryUserProvider({ userId, children }: { userId: string; children: ReactNode }) {
+  useEffect(() => getEngine(userId).start(), [userId])
   return createElement(LibraryUserContext.Provider, { value: userId }, children)
 }
 
-/**
- * The signed-in user's library as one cached object, built up by incremental pulls from
- * /api/sync. Phase 4 moves it into IndexedDB (Dexie) with an outbox; the API stays the same.
- */
-export type LibraryData = {
-  links: Record<string, SyncLink>
-  collections: Record<string, SyncCollection>
-  usage: AiUsage | null
-  /** Highest server_version seen; the next pull asks for anything newer. */
-  cursor: number
-  /** Open "make a collection?" suggestions from the worker. */
-  suggestions: SyncSuggestion[]
-  /** Last save or retry on this device: drives the faster polling. */
-  lastLocalChangeAt: number
-  /** Poll fast until then: the worker is about to change things (e.g. "Let AI fill it"). */
-  expectChangesUntil: number
+/** This user's sync engine (the local database and the sync loop). */
+export function useEngine(): SyncEngine {
+  return getEngine(useLibraryUser())
 }
 
-const EMPTY: LibraryData = {
-  links: {},
-  collections: {},
-  usage: null,
-  cursor: 0,
-  suggestions: [],
-  lastLocalChangeAt: 0,
-  expectChangesUntil: 0,
+const noSnapshot = () => null
+
+/** What the server renders (and the first client render matches): online, never synced. */
+const SERVER_STATUS: SyncStatus = {
+  online: true,
+  syncing: false,
+  lastSyncAt: 0,
+  signedOut: false,
+  failed: false,
+}
+const serverStatus = () => SERVER_STATUS
+
+/** Online / syncing / last sync, for the banner, the sync pill and the panel. */
+export function useSyncStatus(): SyncStatus {
+  const engine = useEngine()
+  return useSyncExternalStore(engine.subscribeStatus, engine.getStatus, serverStatus)
+}
+
+const NO_COPIES: CopiesSnapshot = new Map()
+
+/** Pages saved on this device for offline reading, by link id. */
+export function useOfflineCopies(): CopiesSnapshot {
+  const engine = useEngine()
+  return useSyncExternalStore(engine.copies.subscribe, engine.copies.get, noSnapshot) ?? NO_COPIES
 }
 
 /** A saved link's id, and whether it was already in the library. */
 export type AddLinkResult = { id: string; duplicate: boolean }
 
-export function updateLibrary(
-  qc: QueryClient,
-  key: LibraryKey,
-  fn: (data: LibraryData) => LibraryData,
-) {
-  qc.setQueryData<LibraryData>(key, (data) => fn(data ?? EMPTY))
-}
-
-function dropLink(qc: QueryClient, key: LibraryKey, id: string) {
-  updateLibrary(qc, key, (d) => {
-    const links = { ...d.links }
-    delete links[id]
-    return { ...d, links }
-  })
-}
-
-/** Pulls every page of changes since the cursor and merges them into the cache. */
-async function pullLibrary(qc: QueryClient, key: LibraryKey): Promise<LibraryData> {
-  const start = qc.getQueryData<LibraryData>(key) ?? EMPTY
-  let cursor = start.cursor
-  let usage = start.usage
-  let suggestions = start.suggestions
-  const links: SyncLink[] = []
-  const collections: SyncCollection[] = []
-  let more = true
-  while (more) {
-    const since = Math.max(0, cursor - PULL_OVERLAP)
-    const page = await pullChanges(since)
-    const previous = cursor
-    cursor = Math.max(previous, page.cursor)
-    // Only page on while the cursor actually moves forward, so a bad page can't loop.
-    more = page.hasMore && page.cursor > previous
-    links.push(...page.links)
-    collections.push(...page.collections)
-    usage = page.usage
-    suggestions = page.suggestions
-  }
-
-  // Merge into the cache as it is *now*, so a save made during the pull isn't lost.
-  const latest = qc.getQueryData<LibraryData>(key) ?? start
-  const nextLinks = { ...latest.links }
-  for (const l of links) {
-    if (l.deletedAt) delete nextLinks[l.id]
-    else nextLinks[l.id] = l
-  }
-  const nextCollections = { ...latest.collections }
-  for (const c of collections) {
-    if (c.deletedAt) delete nextCollections[c.id]
-    else nextCollections[c.id] = c
-  }
-  return {
-    ...latest,
-    links: nextLinks,
-    collections: nextCollections,
-    usage,
-    suggestions,
-    cursor: Math.max(latest.cursor, cursor),
-  }
-}
-
-/** Poll only while the worker still has links to read (stuck ones won't change on their own). */
-function pollInterval(data: LibraryData | undefined): number | false {
-  if (!data) return false
-  if (Date.now() < data.expectChangesUntil) return FAST_POLL_MS
-  const busy = Object.values(data.links).some((l) => isLinkBusy(l) && !isLinkStuck(l))
-  if (!busy) return false
-  return Date.now() - data.lastLocalChangeAt < FAST_POLL_FOR_MS ? FAST_POLL_MS : POLL_MS
-}
-
-function optimisticLink(v: { id: string; url: string; readLater: boolean; savedAt: string }) {
-  let host = v.url
-  try {
-    host = new URL(/^https?:\/\//i.test(v.url) ? v.url : `https://${v.url}`).hostname
-  } catch {}
-  // Shown straight away as "reading…"; the next pull replaces it with the server row.
-  return {
-    id: v.id,
-    url: v.url,
-    site: host.replace(/^www\./, ''),
-    title: null,
-    description: null,
-    imageUrl: null,
-    type: 'article',
-    summary: null,
-    tags: [],
-    collectionId: null,
-    note: null,
-    status: 'queued',
-    aiSkipReason: null,
-    aiSuggestedCollection: null,
-    readLater: v.readLater,
-    readLaterRank: v.readLater ? Date.now() : null,
-    readState: 'unread',
-    readProgress: 0,
-    finishedAt: null,
-    readMinutes: null,
-    hasPageCopy: false,
-    contentBytes: null,
-    failReason: null,
-    savedAt: v.savedAt,
-    processedAt: null,
-    updatedAt: v.savedAt,
-    serverVersion: 0,
-    deletedAt: null,
-  } satisfies SyncLink
-}
+const EMPTY: LibrarySnapshot = { links: {}, collections: {}, meta: META_DEFAULTS, outbox: [] }
 
 /**
- * The library plus its actions. Every component reading it shares one cached query:
- * TanStack Query handles polling, refetching on focus/reconnect, and retrying failed pulls.
+ * The library as stored on this device. Every component shares one live query on the
+ * local database, so it works offline and updates the moment anything changes; the sync
+ * engine keeps it in step with the server.
  */
 export function useLibrary() {
-  const userId = useContext(LibraryUserContext)
-  if (!userId) throw new Error('useLibrary must be used inside <LibraryUserProvider>')
-  const key = libraryQueryKey(userId)
-  const qc = useQueryClient()
-  const query = useQuery({
-    queryKey: key,
-    queryFn: () => pullLibrary(qc, key),
-    refetchInterval: (q) => pollInterval(q.state.data),
-  })
-  const refresh = () => qc.invalidateQueries({ queryKey: key })
+  const engine = useEngine()
+  const snapshot = useSyncExternalStore(engine.library.subscribe, engine.library.get, noSnapshot)
+  const status = useSyncStatus()
+  const data = snapshot ?? EMPTY
+  const { meta } = data
 
-  const create = useMutation({
-    mutationFn: async (v: { id: string; url: string; readLater: boolean; savedAt: string }) => {
-      const [result] = await pushChanges([{ kind: 'link.create', ...v }])
-      return result as SyncResult
-    },
-    onMutate: async (v) => {
-      // Don't let an in-flight pull overwrite the optimistic row.
-      await qc.cancelQueries({ queryKey: key })
-      updateLibrary(qc, key, (d) => ({
-        ...d,
-        links: { ...d.links, [v.id]: optimisticLink(v) },
-        lastLocalChangeAt: Date.now(),
-      }))
-    },
-    onError: (_err, v) => {
-      dropLink(qc, key, v.id)
-      toast.error('Couldn’t save — check your connection and try again.')
-    },
-    onSettled: () => refresh(),
-  })
-
-  const retry = useMutation({
-    mutationFn: async (id: string) => {
-      const [result] = await pushChanges([{ kind: 'link.retry', id }])
-      // Refused (e.g. no longer failed): treat as a failure so onError restores the link.
-      if (!result?.ok) throw new Error(`retry refused: ${result?.error ?? 'no result'}`)
-    },
-    onMutate: async (id) => {
-      await qc.cancelQueries({ queryKey: key })
-      const previous = qc.getQueryData<LibraryData>(key)?.links[id]
-      const now = new Date().toISOString()
-      updateLibrary(qc, key, (d) => {
-        const link = d.links[id]
-        if (!link) return d
-        return {
-          ...d,
-          links: {
-            ...d.links,
-            [id]: { ...link, status: 'queued', failReason: null, updatedAt: now },
-          },
-          lastLocalChangeAt: Date.now(),
-        }
-      })
-      return { previous }
-    },
-    onError: (_err, id, context) => {
-      const previous = context?.previous
-      if (previous) updateLibrary(qc, key, (d) => ({ ...d, links: { ...d.links, [id]: previous } }))
-      toast.error('Couldn’t retry that link. Try again in a moment.')
-    },
-    onSettled: () => refresh(),
-  })
-
-  const { mutateAsync: createAsync } = create
   /** Saves a link (shows its own toasts for errors and duplicates); null if refused. */
   const addLink = async (
     url: string,
     { readLater = false } = {},
   ): Promise<AddLinkResult | null> => {
-    const vars = { id: crypto.randomUUID(), url, readLater, savedAt: new Date().toISOString() }
-    let result: SyncResult
+    const id = crypto.randomUUID()
     try {
-      result = await createAsync(vars)
+      await engine.record([
+        { kind: 'link.create', id, url, readLater, savedAt: new Date().toISOString() },
+      ])
     } catch {
-      return null // onError already rolled back and told the user
+      toast.error('Couldn’t save that link on this device.')
+      return null
     }
-    if (!result?.ok) {
-      dropLink(qc, key, vars.id)
+    const result: SyncResult | null = await engine.waitFor(id, SAVE_WAIT_MS)
+    if (!result) {
+      if (!engine.getStatus().online) toast('Saved offline — it’ll sync when you’re back')
+      return { id, duplicate: false }
+    }
+    if (!result.ok) {
       toast.error(
-        result?.error === 'invalid_url'
+        result.error === 'invalid_url'
           ? 'That doesn’t look like a link Keepmint can save.'
           : 'Couldn’t save that link.',
       )
       return null
     }
     if (result.duplicateOf) {
-      dropLink(qc, key, vars.id)
       toast('Already in your library')
       return { id: result.duplicateOf, duplicate: true }
     }
-    return { id: vars.id, duplicate: false }
+    return { id, duplicate: false }
   }
 
-  const { mutateAsync: retryAsync } = retry
+  /** Retry needs the server (the worker reads the page), so it isn't queued offline. */
   const retryLink = async (id: string) => {
-    await retryAsync(id).catch(() => {})
+    const previous = await engine.db.links.get(id)
+    if (!previous) return
+    await engine.db.links.put({
+      ...previous,
+      status: 'queued',
+      failReason: null,
+      updatedAt: new Date().toISOString(),
+    })
+    await engine.db.setMeta({ lastLocalChangeAt: Date.now() })
+    try {
+      const [result] = await pushChanges([{ kind: 'link.retry', id }])
+      if (!result?.ok) throw new Error(`retry refused: ${result?.error ?? 'no result'}`)
+    } catch {
+      await engine.db.links.put(previous)
+      toast.error('Couldn’t retry that link. Try again in a moment.')
+    }
+    void engine.sync()
   }
 
-  const data = query.data ?? EMPTY
   return {
     links: data.links,
     collections: data.collections,
-    usage: data.usage,
-    suggestions: data.suggestions,
-    /** The first pull has finished (even if it failed). */
-    loaded: !query.isPending,
-    /** The last pull failed; what's shown may be incomplete. */
-    loadError: query.isError,
+    usage: meta.usage,
+    suggestions: meta.suggestions,
+    /** Changes made on this device that the server doesn't have yet. */
+    outbox: data.outbox,
+    /** "Save pages for offline automatically" (kept on this device). */
+    offlineMode: meta.offlineMode,
+    /**
+     * The local library is read and either a pull has finished once or one has failed
+     * (offline on a new device): an empty library then really is empty.
+     */
+    loaded:
+      snapshot !== null && (meta.pulled || !status.online || status.failed || status.signedOut),
+    /** Nothing has ever been pulled to this device, and the last try failed. */
+    loadError: snapshot !== null && !meta.pulled && (status.failed || status.signedOut),
     addLink,
     retryLink,
-    refresh,
+    refresh: () => engine.sync(),
   }
 }

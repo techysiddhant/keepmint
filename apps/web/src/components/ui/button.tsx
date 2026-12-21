@@ -4,7 +4,7 @@ import { cn } from 'cn'
 
 // Pop look: 2px ink border, hard offset shadow that lifts on hover and sinks on press.
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center gap-2 border-2 border-border font-bold whitespace-nowrap outline-none select-none disabled:pointer-events-none disabled:opacity-60 data-disabled:pointer-events-none data-disabled:opacity-60 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-[18px]",
+  "group/button inline-flex shrink-0 items-center justify-center gap-2 border-2 border-border font-bold whitespace-nowrap select-none disabled:pointer-events-none disabled:opacity-60 data-disabled:pointer-events-none data-disabled:opacity-60 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-[18px]",
   {
     variants: {
       variant: {

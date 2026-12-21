@@ -12,18 +12,28 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import Link from 'next/link'
+import type { ReactNode } from 'react'
+import {
+  ImportButton,
+  ImportSoonBadge,
+  importDone,
+  importStatusText,
+} from '@/components/import/import-access'
+import { useImportState } from '@/components/import/use-import'
 import {
   isReading,
   LINK_TYPE_DISPLAY,
   needsRetry,
   STUCK_REASON,
 } from '@/components/library/link-display'
-import { useLibrary } from '@/components/library/use-library'
+import { useLibrary, useSyncStatus } from '@/components/library/use-library'
+import { openPanel } from '@/components/offline/panel-state'
 import { Badge, linkTypeBadge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { submitThenChange } from '@/lib/form'
+import { useInstall } from '@/lib/offline'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { addLinkSchema } from '@/lib/validation/link'
@@ -69,9 +79,14 @@ export function FirstRun({
   onLinkId: (id: string | null) => void
 }) {
   const { links, collections, usage, retryLink } = useLibrary()
+  const { online } = useSyncStatus()
   const now = useNow()
   const link = linkId ? links[linkId] : undefined
   const hasLinks = Object.keys(links).length > 0
+  const install = useInstall()
+  const { data: importState } = useImportState()
+  const imported = importDone(importState)
+  const setupDone = Number(hasLinks) + Number(install.installed) + Number(imported)
 
   return (
     <div className="mx-auto flex max-w-290 flex-col gap-6">
@@ -112,7 +127,11 @@ export function FirstRun({
                   <strong>That one didn’t work.</strong> {link.failReason ?? STUCK_REASON}
                 </p>
                 <div className="flex flex-wrap gap-2.5">
-                  <Button onClick={() => void retryLink(link.id)}>
+                  <Button
+                    disabled={!online}
+                    title={online ? undefined : 'Retrying needs a connection'}
+                    onClick={() => void retryLink(link.id)}
+                  >
                     <RotateCwIcon aria-hidden />
                     Retry
                   </Button>
@@ -186,19 +205,19 @@ export function FirstRun({
               <h2 id="setup-h" className="flex-1 font-display text-[17px] font-bold tracking-tight">
                 Get set up
               </h2>
-              <span className="text-sm font-bold">{hasLinks ? 1 : 0} of 3 done</span>
+              <span className="text-sm font-bold">{setupDone} of 3 done</span>
             </div>
             <div
               role="progressbar"
               aria-label="Setup progress"
               aria-valuemin={0}
               aria-valuemax={3}
-              aria-valuenow={hasLinks ? 1 : 0}
+              aria-valuenow={setupDone}
               className="h-3 overflow-hidden rounded-full border-2 border-border"
             >
               <div
                 className="h-full bg-mint transition-[width] duration-500"
-                style={{ width: hasLinks ? '33.4%' : '0%' }}
+                style={{ width: `${(setupDone / 3) * 100}%` }}
               />
             </div>
             <ul className="flex flex-col">
@@ -208,14 +227,27 @@ export function FirstRun({
                 sub="Paste anything above. AI sorts it in a few seconds."
               />
               <ChecklistItem
+                done={install.installed}
                 title="Install Keepmint on this device"
-                sub="Opens like an app and works offline."
-                soon
+                sub={
+                  install.installed
+                    ? 'Installed. Find it with your other apps.'
+                    : 'Opens like an app and works fully offline.'
+                }
+                action={
+                  install.installed ? undefined : (
+                    <Button size="sm" variant="outline" onClick={() => openPanel('install')}>
+                      Install
+                    </Button>
+                  )
+                }
               />
               <ChecklistItem
+                done={imported}
                 title="Import your browser bookmarks"
-                sub="Bring everything over from Chrome, Firefox or Safari."
-                soon
+                sub={importStatusText(importState, online)}
+                badge={imported ? undefined : <ImportSoonBadge />}
+                action={imported ? undefined : <ImportButton />}
               />
             </ul>
           </section>
@@ -412,12 +444,14 @@ function ChecklistItem({
   title,
   sub,
   done = false,
-  soon = false,
+  badge,
+  action,
 }: {
   title: string
   sub: string
   done?: boolean
-  soon?: boolean
+  badge?: ReactNode
+  action?: ReactNode
 }) {
   return (
     <li className="flex items-center gap-3 border-t-2 border-line py-3 first:border-t-0">
@@ -427,7 +461,8 @@ function ChecklistItem({
         <span className="text-[13px] text-muted-foreground">{sub}</span>
         <span className="sr-only">{done ? ' (done)' : ' (to do)'}</span>
       </span>
-      {soon && <Badge variant="secondary">Coming soon</Badge>}
+      {badge}
+      {action}
     </li>
   )
 }

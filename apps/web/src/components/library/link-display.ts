@@ -62,6 +62,9 @@ export const isReading = (l: SyncLink, now: number) => isLinkBusy(l) && !isLinkS
 /** Needs the user: couldn't be read, or stuck waiting for a worker that never came. */
 export const needsRetry = (l: SyncLink, now: number) => l.status === 'failed' || isLinkStuck(l, now)
 
+/** What a link still being worked on says: on this device only, or with the worker. */
+export const busyLabel = (l: SyncLink) => (l.pendingSync ? 'Waiting to sync…' : 'Reading the page…')
+
 export const STUCK_REASON = 'This is taking too long. Try again.'
 
 /** "8 min read" / "12 min watch". */

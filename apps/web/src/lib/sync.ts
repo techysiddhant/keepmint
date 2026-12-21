@@ -2,8 +2,8 @@ import 'server-only'
 import {
   type AiUsage,
   detectTypeFromHost,
+  IMPORT_STUCK_AFTER_MS,
   parseLinkInput,
-  QUEUES,
   STUCK_AFTER_MS,
   SYNC_PULL_LIMIT,
   type SyncCollection,
@@ -25,10 +25,10 @@ import {
   user,
 } from '@keepmint/db'
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
-import { fromDrizzle } from 'pg-boss'
+import { after } from 'next/server'
 import type { z } from 'zod'
+import { enqueue, enqueueLinks } from '@/server/jobs/queue'
 import { getDb } from './db'
-import { getBoss } from './queue'
 
 type Change = z.output<typeof syncChangeSchema>
 type Db = ReturnType<typeof getDb>
@@ -45,12 +45,6 @@ function withoutUndefined<T extends Record<string, unknown>>(obj: T): Partial<T>
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>
 }
 
-async function enqueueProcessLink(tx: Tx, linkId: string) {
-  const boss = await getBoss()
-  // Same transaction as the link row: either both exist or neither does.
-  await boss.send(QUEUES.processLink, { linkId }, { db: fromDrizzle(tx, sql) })
-}
-
 async function createLink(
   userId: string,
   c: Extract<Change, { kind: 'link.create' }>,
@@ -60,7 +54,9 @@ async function createLink(
   const hash = await urlHash(url.href)
   const db = getDb()
 
-  return db.transaction(async (tx) => {
+  // The job is sent after the row is committed (the job route must be able to read it).
+  let created = false
+  const result = await db.transaction(async (tx): Promise<SyncResult> => {
     // A retried push: the row is already here.
     const [same] = await tx.select({ userId: links.userId }).from(links).where(eq(links.id, c.id))
     if (same) {
@@ -98,9 +94,12 @@ async function createLink(
       // Device clocks can be wrong; never accept a save time from the future.
       savedAt: savedAt.getTime() > Date.now() ? new Date() : savedAt,
     })
-    await enqueueProcessLink(tx, c.id)
+    created = true
     return { id: c.id, ok: true }
   })
+  // If this fails the link stays `queued`: the daily sweep or the user's Retry sends it again.
+  if (created) await enqueueLinks([c.id])
+  return result
 }
 
 async function ownsLiveCollection(tx: Tx | Db, userId: string, id: string) {
@@ -169,8 +168,8 @@ async function applyChange(userId: string, c: Change): Promise<SyncResult> {
       return rows.length ? { id: c.id, ok: true } : notFound
     }
 
-    case 'link.retry':
-      return db.transaction(async (tx) => {
+    case 'link.retry': {
+      const retried = await db.transaction(async (tx) => {
         const rows = await tx
           .update(links)
           .set({ status: 'queued', attempts: 0, failReason: null, aiSkipReason: null })
@@ -180,18 +179,24 @@ async function applyChange(userId: string, c: Change): Promise<SyncResult> {
               or(
                 inArray(links.status, ['failed', 'no_ai']),
                 // A stuck link: its job was lost, so it would otherwise never finish.
+                // Imported links wait much longer (their turn, then the Batch API).
                 and(
                   inArray(links.status, ['queued', 'processing']),
-                  lt(links.updatedAt, new Date(Date.now() - STUCK_AFTER_MS)),
+                  lt(
+                    links.updatedAt,
+                    sql`now() - (case when ${links.source} = 'import' then ${IMPORT_STUCK_AFTER_MS}::int else ${STUCK_AFTER_MS}::int end) * interval '1 millisecond'`,
+                  ),
                 ),
               ),
             ),
           )
           .returning({ id: links.id })
-        if (!rows.length) return notFound
-        await enqueueProcessLink(tx, c.id)
-        return { id: c.id, ok: true }
+        return rows.length > 0
       })
+      if (!retried) return notFound
+      await enqueueLinks([c.id])
+      return { id: c.id, ok: true }
+    }
 
     case 'link.restore':
       try {
@@ -262,15 +267,23 @@ async function applyChange(userId: string, c: Change): Promise<SyncResult> {
             color: c.color,
             description: c.description || null,
           })
-          if (c.aiFill) {
-            const boss = await getBoss()
-            await boss.send(
-              QUEUES.fillCollection,
-              { collectionId: c.id },
-              { db: fromDrizzle(tx, sql) },
+        })
+        if (c.aiFill) {
+          const sent = await enqueue([
+            { message: { job: 'fill-collection', collectionId: c.id }, flow: 'collections' },
+          ])
+          // Nothing else would ever send it again: run it here, after the response (one AI
+          // call and one update; it checks the collection's state itself).
+          if (!sent) {
+            after(() =>
+              import('@/server/jobs/fill-collection')
+                .then(({ fillCollection }) => fillCollection(c.id))
+                .catch((err) =>
+                  console.error('[sync] fill collection failed', (err as Error)?.name),
+                ),
             )
           }
-        })
+        }
         return { id: c.id, ok: true }
       } catch (err) {
         if (pgCode(err) === '23505') return { id: c.id, ok: false, error: 'name_taken' }
@@ -456,6 +469,7 @@ function toSyncLink(r: typeof links.$inferSelect): SyncLink {
     finishedAt: iso(r.finishedAt),
     readMinutes: r.readMinutes,
     hasPageCopy: Boolean(r.contentKey),
+    imported: r.source === 'import',
     contentBytes: r.contentBytes,
     failReason: r.failReason,
     savedAt: r.savedAt.toISOString(),

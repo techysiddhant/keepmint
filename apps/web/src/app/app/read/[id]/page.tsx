@@ -1,12 +1,7 @@
-import { isUuid } from '@keepmint/core'
-import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
-import { Reader } from '@/components/read-later/reader'
+import { redirect } from 'next/navigation'
 
-export const metadata: Metadata = { title: 'Reader' }
-
-export default async function ReaderPage({ params }: { params: Promise<{ id: string }> }) {
+/** Old reader address: the reader now takes the id as ?id= (so it works offline). */
+export default async function OldReaderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  if (!isUuid(id)) notFound()
-  return <Reader id={id} />
+  redirect(`/app/read?id=${encodeURIComponent(id)}`)
 }

@@ -27,7 +27,7 @@ import { submitThenChange } from '@/lib/form'
 import { cn } from '@/lib/utils'
 import { addLinkSchema } from '@/lib/validation/link'
 import { LINK_TYPE_DISPLAY } from './link-display'
-import { useLibrary } from './use-library'
+import { useLibrary, useSyncStatus } from './use-library'
 
 type AddLinkApi = { open: (url?: string) => void }
 const AddLinkContext = createContext<AddLinkApi | null>(null)
@@ -99,6 +99,7 @@ export function AddLinkProvider({ children }: { children: ReactNode }) {
 
 function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () => void }) {
   const { addLink, usage } = useLibrary()
+  const { online } = useSyncStatus()
   const form = useForm({
     defaultValues: { url: initialUrl, readLater: false },
     validationLogic: submitThenChange,
@@ -107,18 +108,23 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
       const saved = await addLink(value.url.trim(), { readLater: value.readLater })
       if (!saved) return
       onDone()
-      // A duplicate already got "Already in your library" from addLink.
-      if (!saved.duplicate) toast.success('Saved — Keepmint is reading it')
+      // A duplicate already got "Already in your library" from addLink; offline, addLink said
+      // "Saved offline".
+      if (saved.duplicate || !online) return
+      if (limitHit) toast('Saved — without AI today (limit reached)')
+      else toast.success('Saved — Keepmint is reading it')
     },
   })
 
   const left = usage ? Math.max(0, usage.limit - usage.used) : null
   const limitHit = Boolean(usage?.enabled) && left === 0
-  const hint = !usage?.enabled
-    ? 'Keepmint will save it. AI sorting is turned off for your account.'
-    : limitHit
-      ? 'It’ll be saved — AI sorting is paused until midnight.'
-      : `Keepmint will read it, summarise it and file it for you.${left !== null ? ` ${left} AI sorts left today.` : ''}`
+  const hint = !online
+    ? 'You’re offline — it’ll be saved on this device and synced later.'
+    : !usage?.enabled
+      ? 'Keepmint will save it. AI sorting is turned off for your account.'
+      : limitHit
+        ? 'It’ll be saved — AI sorting is paused until midnight.'
+        : `Keepmint will read it, summarise it and file it for you.${left !== null ? ` ${left} AI sorts left today.` : ''}`
 
   return (
     <form
@@ -217,8 +223,8 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
       {limitHit && (
         <p className="flex items-start gap-2 rounded-xl border-2 border-border bg-pink px-3 py-2.5 text-sm font-semibold text-sticker-ink">
           <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0" strokeWidth={2.6} />
-          Today’s {usage?.limit} AI sorts are used. This link will still be saved, but won’t be
-          summarised or sorted. It goes to Unsorted.
+          Today’s {usage?.limit} AI sorts are used. This link will still be saved and work offline,
+          but won’t be summarised or sorted. It goes to Unsorted.
         </p>
       )}
 
@@ -249,7 +255,13 @@ function AddLinkForm({ initialUrl, onDone }: { initialUrl: string; onDone: () =>
         <form.Subscribe selector={(s) => s.isSubmitting}>
           {(busy) => (
             <Button type="submit" size="lg" disabled={busy}>
-              {busy ? 'Saving…' : 'Save link'}
+              {busy
+                ? 'Saving…'
+                : !online
+                  ? 'Save offline'
+                  : limitHit
+                    ? 'Save without AI'
+                    : 'Save link'}
             </Button>
           )}
         </form.Subscribe>

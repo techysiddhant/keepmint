@@ -17,10 +17,15 @@ export async function requireUser() {
   return session.user
 }
 
+/** Admin or owner. Better Auth can store several roles comma-separated ("admin,owner"). */
+export function isAdminRole(role: string | null | undefined) {
+  return (role ?? '').split(',').some((r) => ['admin', 'owner'].includes(r.trim()))
+}
+
 /** Admin pages 404 for everyone else, so their existence isn't revealed. */
 export async function requireAdmin() {
   const user = await requireUser()
-  if (user.role !== 'admin' && user.role !== 'owner') notFound()
+  if (!isAdminRole(user.role)) notFound()
   return user
 }
 
