@@ -99,6 +99,13 @@
       "when": 1795097651856,
       "tag": "0013_sync_txid",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797884098210,
+      "tag": "0014_idle_tx_timeout",
+      "breakpoints": true
     }
   ]
 }
